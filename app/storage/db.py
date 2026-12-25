@@ -1,0 +1,37 @@
+import sqlite3
+from pathlib import Path
+
+
+def connect(database: str | Path) -> sqlite3.Connection:
+    connection = sqlite3.connect(database)
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
+
+
+def initialize_database(connection: sqlite3.Connection) -> None:
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS documents (
+            id INTEGER PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            filename TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS pages (
+            document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            page_number INTEGER NOT NULL,
+            page_text TEXT NOT NULL,
+            PRIMARY KEY (document_id, page_number)
+        );
+
+        CREATE TABLE IF NOT EXISTS chunks (
+            id INTEGER PRIMARY KEY,
+            document_id INTEGER NOT NULL,
+            page_number INTEGER NOT NULL,
+            start_offset INTEGER NOT NULL,
+            end_offset INTEGER NOT NULL,
+            FOREIGN KEY (document_id, page_number)
+                REFERENCES pages(document_id, page_number) ON DELETE CASCADE
+        );
+        """
+    )
