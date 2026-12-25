@@ -1,5 +1,7 @@
 from io import BytesIO
 
+import faiss
+import numpy as np
 import pytest
 from docx import Document
 from pypdf import PdfWriter
@@ -7,8 +9,24 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from app.ingest.chunk import split_pages
 from app.ingest.extract import IngestionError, extract_pages
-from app.ingest.service import ingest_document
+from app.ingest.service import delete_document, ingest_document
+from app.retrieval.index import SessionIndexStore
+from app.retrieval.search import retrieve
 from app.storage.db import connect, initialize_database
+
+
+class FakeEmbedder:
+    def embed(self, texts: list[str]) -> np.ndarray:
+        vectors = []
+        for text in texts:
+            lowered = text.lower()
+            if "orchid" in lowered or "garden" in lowered:
+                vectors.append([1.0, 0.0, 0.0])
+            elif "ocean" in lowered or "tide" in lowered:
+                vectors.append([0.0, 1.0, 0.0])
+            else:
+                vectors.append([0.0, 0.0, 1.0])
+        return np.asarray(vectors, dtype=np.float32)
 
 
 def make_docx() -> bytes:
@@ -135,14 +153,26 @@ def test_reports_clear_file_errors(filename: str, content: bytes, message: str) 
         extract_pages(filename, content)
 
 
-def test_database_uses_document_ids_and_stores_offsets_only() -> None:
+def test_database_uses_document_ids_and_stores_offsets_only(tmp_path) -> None:
     connection = connect(":memory:")
     initialize_database(connection)
+    indexes = SessionIndexStore(tmp_path / "indexes")
+    embedder = FakeEmbedder()
     first_id = ingest_document(
-        connection, "same.txt", b"Shared name, first file.", "session-a"
+        connection,
+        "same.txt",
+        b"Shared name, first file.",
+        "session-a",
+        embedder,
+        indexes,
     )
     second_id = ingest_document(
-        connection, "same.txt", b"Shared name, second file.", "session-b"
+        connection,
+        "same.txt",
+        b"Shared name, second file.",
+        "session-b",
+        embedder,
+        indexes,
     )
 
     assert first_id != second_id
@@ -182,3 +212,224 @@ def test_database_uses_document_ids_and_stores_offsets_only() -> None:
     assert connection.execute(
         "SELECT COUNT(*) FROM pages WHERE document_id = ?", (second_id,)
     ).fetchone() == (1,)
+
+
+def make_retrieval_data(tmp_path):
+    connection = connect(":memory:")
+    initialize_database(connection)
+    indexes = SessionIndexStore(tmp_path / "indexes")
+    embedder = FakeEmbedder()
+    orchid_id = ingest_document(
+        connection,
+        "same.txt",
+        b"Orchid care belongs in a garden.",
+        "session-orchid",
+        embedder,
+        indexes,
+    )
+    orchid_other_id = ingest_document(
+        connection,
+        "reference.txt",
+        b"Orchid watering schedule for a garden.",
+        "session-orchid",
+        embedder,
+        indexes,
+    )
+    ocean_id = ingest_document(
+        connection,
+        "same.txt",
+        b"Ocean tides change through the day.",
+        "session-ocean",
+        embedder,
+        indexes,
+    )
+    return connection, indexes, embedder, orchid_id, orchid_other_id, ocean_id
+
+
+def test_retrieval_is_session_scoped_and_index_survives_reload(tmp_path) -> None:
+    connection, indexes, embedder, orchid_id, orchid_other_id, ocean_id = (
+        make_retrieval_data(tmp_path)
+    )
+    reloaded = SessionIndexStore(tmp_path / "indexes")
+
+    orchid_results = retrieve(
+        connection, "session-orchid", "orchid", embedder, reloaded, 0.5, 0.1
+    )
+    ocean_results = retrieve(
+        connection, "session-ocean", "tide", embedder, reloaded, 0.5, 0.1
+    )
+
+    assert {result.document_id for result in orchid_results} == {
+        orchid_id,
+        orchid_other_id,
+    }
+    assert [result.document_id for result in ocean_results] == [ocean_id]
+    assert reloaded.path_for("session-orchid") != reloaded.path_for("session-ocean")
+    orchid_index = reloaded.load("session-orchid")
+    assert isinstance(orchid_index, faiss.IndexIDMap2)
+    assert isinstance(faiss.downcast_index(orchid_index.index), faiss.IndexFlatIP)
+    assert orchid_results[0].text == "Orchid care belongs in a garden."
+    assert (orchid_results[0].semantic_rank, orchid_results[0].tfidf_rank) == (1, 1)
+    assert orchid_results[0].fused_rank == 1
+    index = orchid_index
+    for (chunk_id,) in connection.execute(
+        "SELECT c.id FROM chunks AS c JOIN documents AS d ON d.id = c.document_id "
+        "WHERE d.session_id = ?",
+        ("session-orchid",),
+    ):
+        assert np.linalg.norm(index.reconstruct(chunk_id)) == pytest.approx(1.0)
+
+
+def test_deleted_chunks_are_removed_from_reloaded_index(tmp_path) -> None:
+    connection, indexes, embedder, orchid_id, orchid_other_id, _ = make_retrieval_data(
+        tmp_path
+    )
+    before = indexes.load("session-orchid")
+    assert before.ntotal == 2
+    deleted_ids = [
+        row[0]
+        for row in connection.execute(
+            "SELECT id FROM chunks WHERE document_id = ?", (orchid_id,)
+        )
+    ]
+
+    assert delete_document(connection, orchid_id, "session-orchid", indexes)
+
+    after = SessionIndexStore(tmp_path / "indexes").load("session-orchid")
+    assert after.ntotal == 1
+    assert not set(deleted_ids).intersection(faiss.vector_to_array(after.id_map))
+    results = retrieve(
+        connection,
+        "session-orchid",
+        "orchid",
+        embedder,
+        SessionIndexStore(tmp_path / "indexes"),
+        0.5,
+        0.1,
+    )
+    assert [result.document_id for result in results] == [orchid_other_id]
+    assert connection.execute(
+        "SELECT COUNT(*) FROM chunks WHERE document_id = ?", (orchid_id,)
+    ).fetchone() == (0,)
+
+
+def test_relevance_gate_returns_nothing_only_when_both_scores_fail(tmp_path) -> None:
+    connection, indexes, embedder, _, _, _ = make_retrieval_data(tmp_path)
+
+    semantic_only = retrieve(
+        connection, "session-orchid", "orchid", embedder, indexes, 0.9, 1.1
+    )
+    no_match = retrieve(
+        connection, "session-orchid", "spaceship", embedder, indexes, 0.5, 0.1
+    )
+
+    assert semantic_only
+    assert semantic_only[0].semantic_score >= 0.9
+    assert semantic_only[0].tfidf_score < 1.1
+    assert no_match == []
+
+
+def test_tfidf_ignores_common_english_words(tmp_path) -> None:
+    connection, indexes, embedder, *_ = make_retrieval_data(tmp_path)
+
+    results = retrieve(
+        connection, "session-orchid", "what is the", embedder, indexes, 0.0, 0.0
+    )
+
+    assert results
+    assert all(result.tfidf_score == 0.0 for result in results)
+
+
+def test_default_gate_thresholds_allow_either_retriever_to_pass(tmp_path) -> None:
+    class GateEmbedder:
+        def embed(self, texts: list[str]) -> np.ndarray:
+            return np.asarray(
+                [
+                    [0.0, 1.0, 0.0]
+                    if text == "keyword evidence"
+                    else [1.0, 0.0, 0.0]
+                    if text == "semantic question"
+                    or text.startswith("Keyword evidence")
+                    else [0.0, 0.0, 1.0]
+                    for text in texts
+                ],
+                dtype=np.float32,
+            )
+
+    connection = connect(":memory:")
+    initialize_database(connection)
+    indexes = SessionIndexStore(tmp_path / "indexes")
+    embedder = GateEmbedder()
+    ingest_document(
+        connection,
+        "notes.txt",
+        b"Keyword evidence supports this topic.",
+        "session",
+        embedder,
+        indexes,
+    )
+
+    semantic_only = retrieve(
+        connection, "session", "semantic question", embedder, indexes
+    )
+    tfidf_only = retrieve(connection, "session", "keyword evidence", embedder, indexes)
+    no_match = retrieve(connection, "session", "unrelated question", embedder, indexes)
+
+    assert semantic_only[0].semantic_score >= 0.10
+    assert semantic_only[0].tfidf_score < 0.25
+    assert tfidf_only[0].semantic_score < 0.10
+    assert tfidf_only[0].tfidf_score >= 0.25
+    assert no_match == []
+
+
+def test_failed_ingestion_restores_index_and_database(tmp_path) -> None:
+    class FailingIndexStore(SessionIndexStore):
+        def add(self, session_id, ids, vectors):
+            super().add(session_id, ids, vectors)
+            raise OSError("index write failed after replace")
+
+    connection = connect(":memory:")
+    initialize_database(connection)
+    indexes = FailingIndexStore(tmp_path / "indexes")
+
+    with pytest.raises(OSError, match="index write failed"):
+        ingest_document(
+            connection,
+            "orchid.txt",
+            b"Orchid care.",
+            "session-orchid",
+            FakeEmbedder(),
+            indexes,
+        )
+
+    assert connection.execute("SELECT COUNT(*) FROM documents").fetchone() == (0,)
+    assert not indexes.path_for("session-orchid").exists()
+
+
+def test_failed_deletion_restores_index_and_database(tmp_path) -> None:
+    class FailingIndexStore(SessionIndexStore):
+        def remove(self, session_id, ids):
+            super().remove(session_id, ids)
+            raise OSError("index write failed after replace")
+
+    connection = connect(":memory:")
+    initialize_database(connection)
+    indexes = SessionIndexStore(tmp_path / "indexes")
+    embedder = FakeEmbedder()
+    document_id = ingest_document(
+        connection,
+        "orchid.txt",
+        b"Orchid care.",
+        "session-orchid",
+        embedder,
+        indexes,
+    )
+    failing_indexes = FailingIndexStore(tmp_path / "indexes")
+
+    with pytest.raises(OSError, match="index write failed"):
+        delete_document(connection, document_id, "session-orchid", failing_indexes)
+
+    assert connection.execute(
+        "SELECT COUNT(*) FROM documents WHERE id = ?", (document_id,)
+    ).fetchone() == (1,)
+    assert SessionIndexStore(tmp_path / "indexes").load("session-orchid").ntotal == 1

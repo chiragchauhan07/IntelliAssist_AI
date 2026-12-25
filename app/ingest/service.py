@@ -2,6 +2,8 @@ import sqlite3
 
 from app.ingest.chunk import split_pages
 from app.ingest.extract import extract_pages
+from app.retrieval.embedder import Embedder
+from app.retrieval.index import SessionIndexStore
 
 
 def ingest_document(
@@ -9,16 +11,19 @@ def ingest_document(
     filename: str,
     content: bytes,
     session_id: str,
+    embedder: Embedder,
+    indexes: SessionIndexStore,
 ) -> int:
     pages = extract_pages(filename, content)
     chunks = split_pages(pages)
-
-    with connection:
+    snapshot = indexes.snapshot(session_id)
+    connection.execute("BEGIN")
+    try:
         cursor = connection.execute(
             "INSERT INTO documents (session_id, filename) VALUES (?, ?)",
             (session_id, filename),
         )
-        document_id = cursor.lastrowid
+        document_id = int(cursor.lastrowid)
         connection.executemany(
             "INSERT INTO pages (document_id, page_number, page_text) VALUES (?, ?, ?)",
             ((document_id, number, text) for number, text in enumerate(pages, start=1)),
@@ -32,4 +37,53 @@ def ingest_document(
                 for chunk in chunks
             ),
         )
+        chunk_ids = [
+            row[0]
+            for row in connection.execute(
+                "SELECT id FROM chunks WHERE document_id = ? ORDER BY id",
+                (document_id,),
+            )
+        ]
+        if chunk_ids:
+            vectors = embedder.embed([chunk.text for chunk in chunks])
+            indexes.add(session_id, chunk_ids, vectors)
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        indexes.restore(session_id, snapshot)
+        raise
     return document_id
+
+
+def delete_document(
+    connection: sqlite3.Connection,
+    document_id: int,
+    session_id: str,
+    indexes: SessionIndexStore,
+) -> bool:
+    snapshot = indexes.snapshot(session_id)
+    connection.execute("BEGIN")
+    try:
+        chunk_ids = [
+            row[0]
+            for row in connection.execute(
+                """SELECT c.id FROM chunks AS c
+                   JOIN documents AS d ON d.id = c.document_id
+                   WHERE c.document_id = ? AND d.session_id = ?""",
+                (document_id, session_id),
+            )
+        ]
+        cursor = connection.execute(
+            "DELETE FROM documents WHERE id = ? AND session_id = ?",
+            (document_id, session_id),
+        )
+        if cursor.rowcount == 0:
+            connection.rollback()
+            return False
+        indexes.remove(session_id, chunk_ids)
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        indexes.restore(session_id, snapshot)
+        raise
+    return True
