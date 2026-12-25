@@ -33,5 +33,36 @@ def initialize_database(connection: sqlite3.Connection) -> None:
             FOREIGN KEY (document_id, page_number)
                 REFERENCES pages(document_id, page_number) ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS messages (
+            id INTEGER PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+            content TEXT NOT NULL
+        );
         """
     )
+
+
+def save_exchange(
+    connection: sqlite3.Connection,
+    session_id: str,
+    question: str,
+    answer: str,
+) -> None:
+    with connection:
+        connection.executemany(
+            "INSERT INTO messages (session_id, role, content) VALUES (?, ?, ?)",
+            ((session_id, "user", question), (session_id, "assistant", answer)),
+        )
+
+
+def recent_messages(
+    connection: sqlite3.Connection, session_id: str, limit: int = 6
+) -> list[tuple[str, str]]:
+    rows = connection.execute(
+        """SELECT role, content FROM messages
+           WHERE session_id = ? ORDER BY id DESC LIMIT ?""",
+        (session_id, limit),
+    ).fetchall()
+    return list(reversed(rows))

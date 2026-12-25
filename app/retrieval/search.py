@@ -10,6 +10,7 @@ from app.retrieval.index import SessionIndexStore
 
 SEMANTIC_THRESHOLD = 0.10
 TFIDF_THRESHOLD = 0.25
+MAX_RETRIEVAL_RESULTS = 4
 
 
 @dataclass(frozen=True)
@@ -98,5 +99,5 @@ def retrieve(
             tfidf_rank=tfidf_ranks[chunk_id],
             fused_rank=rank,
         )
-        for rank, chunk_id in enumerate(fused_order, 1)
+        for rank, chunk_id in enumerate(fused_order[:MAX_RETRIEVAL_RESULTS], 1)
     ]
