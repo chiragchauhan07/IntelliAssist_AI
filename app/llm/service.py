@@ -1,6 +1,7 @@
 import re
 from collections.abc import Callable, Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from uuid import UUID
 
 from psycopg import Connection
 
@@ -24,6 +25,7 @@ class AnswerEvent:
     retrieval: tuple[dict[str, object], ...] = ()
     model: str | None = None
     intent: str | None = None
+    conversation_id: UUID | None = None
 
 
 def _clean_citations(
@@ -61,8 +63,30 @@ class AnswerService:
         self.embedder = embedder
         self.build_model = build_model
 
-    def stream(self, user_id: str, question: str) -> Iterator[AnswerEvent]:
-        history = recent_messages(self.connection, user_id)
+    def stream(
+        self, user_id: str, question: str, conversation_id: UUID | None = None
+    ) -> Iterator[AnswerEvent]:
+        history = (
+            recent_messages(self.connection, user_id, conversation_id)
+            if conversation_id
+            else []
+        )
+        for event in self._answer(user_id, question, history):
+            if event.event == "final":
+                saved = save_exchange(
+                    self.connection,
+                    user_id,
+                    conversation_id,
+                    question,
+                    event.text,
+                    event.sources,
+                )
+                event = replace(event, conversation_id=saved)
+            yield event
+
+    def _answer(
+        self, user_id: str, question: str, history: list[tuple[str, str]]
+    ) -> Iterator[AnswerEvent]:
         with step("intent", "Identify request") as info:
             intent = classify_intent(question)
             info["intent"] = intent
@@ -74,9 +98,7 @@ class AnswerService:
                 return self.build_model(name)
 
             with step("overview", "Summarize documents") as info:
-                answer, sources = answer_overview(
-                    self.connection, user_id, question, build
-                )
+                answer, sources = answer_overview(self.connection, user_id, build)
                 info["documents"] = len(sources)
                 info["calls"] = len(models)
             yield AnswerEvent("token", answer)
@@ -90,7 +112,8 @@ class AnswerService:
             return
         if intent == "small_talk":
             yield from self._fixed_reply(
-                user_id, question, intent, "Hi! Ask me about your documents."
+                intent,
+                "Hi! Ask me about your documents.",
             )
             return
         model_name = PRIMARY_MODEL
@@ -120,7 +143,8 @@ class AnswerService:
         results = retrieve(self.connection, user_id, search_query, self.embedder)
         if not results:
             yield from self._fixed_reply(
-                user_id, question, intent, "I couldn't find that in your documents."
+                intent,
+                "I couldn't find that in your documents.",
             )
             return
 
@@ -180,7 +204,6 @@ class AnswerService:
             if answer.startswith(NOT_FOUND):
                 answer = NOT_FOUND
             info["sources"] = len(sources)
-        save_exchange(self.connection, user_id, question, answer, sources)
         yield AnswerEvent(
             "final",
             answer,
@@ -191,10 +214,11 @@ class AnswerService:
         )
 
     def _fixed_reply(
-        self, user_id: str, question: str, intent: Intent, text: str
+        self,
+        intent: Intent,
+        text: str,
     ) -> Iterator[AnswerEvent]:
         yield AnswerEvent("token", text)
-        save_exchange(self.connection, user_id, question, text)
         yield AnswerEvent("final", text, model=None, intent=intent)
 
     @staticmethod

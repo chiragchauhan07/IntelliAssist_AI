@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterator
 from functools import lru_cache
 from pathlib import PurePath
 from threading import Lock
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
@@ -24,7 +25,11 @@ from app.llm.insights import (
 from app.llm.service import AnswerService
 from app.progress import select_file, step, stream_events
 from app.retrieval.embedder import FastEmbedder
-from app.storage.db import open_db
+from app.storage.db import (
+    conversation_exists,
+    list_conversations,
+    open_db,
+)
 
 router = APIRouter(prefix="/api")
 MAX_FILE_SIZE = 10 * 1024 * 1024
@@ -36,6 +41,7 @@ _chat_lock = Lock()
 
 
 class ChatRequest(BaseModel):
+    conversation_id: UUID | None = None
     question: str = Field(min_length=1, max_length=MAX_QUESTION_LENGTH)
 
 
@@ -219,13 +225,33 @@ def remove_document(
         raise HTTPException(404, "Document not found.")
 
 
-@router.get("/history")
+@router.get("/conversations")
+def conversations(request: Request, connection: Connection = Depends(get_db)):
+    return {"conversations": list_conversations(connection, request.state.user_id)}
+
+
+@router.delete("/conversations/{conversation_id}", status_code=204)
+def delete_conversation(
+    conversation_id: UUID, request: Request, connection: Connection = Depends(get_db)
+):
+    deleted = connection.execute(
+        "DELETE FROM conversations WHERE user_id=%s AND id=%s",
+        (request.state.user_id, conversation_id),
+    )
+    if not deleted.rowcount:
+        raise HTTPException(404, "Chat not found.")
+
+
+@router.get("/conversations/{conversation_id}/messages")
 def read_history(
-    request: Request, connection: Connection = Depends(get_db)
+    conversation_id: UUID, request: Request, connection: Connection = Depends(get_db)
 ) -> dict[str, list[dict[str, object]]]:
+    if not conversation_exists(connection, request.state.user_id, conversation_id):
+        raise HTTPException(404, "Chat not found.")
     rows = connection.execute(
-        "SELECT role, content, sources FROM messages WHERE user_id = %s ORDER BY id",
-        (request.state.user_id,),
+        "SELECT role, content, sources FROM messages "
+        "WHERE user_id=%s AND conversation_id=%s ORDER BY id",
+        (request.state.user_id, conversation_id),
     ).fetchall()
     owned = {doc for doc, _ in _user_documents(connection, request.state.user_id)}
     messages = []
@@ -236,10 +262,10 @@ def read_history(
     return {"messages": messages}
 
 
-@router.delete("/history", status_code=204)
+@router.delete("/conversations", status_code=204)
 def clear_history(request: Request, connection: Connection = Depends(get_db)) -> None:
     connection.execute(
-        "DELETE FROM messages WHERE user_id = %s", (request.state.user_id,)
+        "DELETE FROM conversations WHERE user_id = %s", (request.state.user_id,)
     )
 
 
@@ -322,17 +348,22 @@ def chat(
     question = body.question.strip()
     if not question:
         raise HTTPException(422, "Question cannot be blank.")
+    if body.conversation_id and not conversation_exists(
+        connection, user_id, body.conversation_id
+    ):
+        raise HTTPException(404, "Chat not found.")
     if not _allow_chat(user_id):
         raise HTTPException(429, "Chat rate limit reached. Try again shortly.")
 
     def process(emit: Callable) -> None:
         try:
             service = AnswerService(connection, embedder, build_model)
-            for event in service.stream(user_id, question):
+            for event in service.stream(user_id, question, body.conversation_id):
                 if event.event == "final":
                     emit(
                         "final",
                         dict(
+                            conversation_id=str(event.conversation_id),
                             text=event.text,
                             sources=event.sources,
                             retrieval=event.retrieval,
@@ -359,5 +390,5 @@ def clear_workspace(request: Request, connection: Connection = Depends(get_db)) 
             "DELETE FROM documents WHERE user_id=%s", (request.state.user_id,)
         )
         connection.execute(
-            "DELETE FROM messages WHERE user_id=%s", (request.state.user_id,)
+            "DELETE FROM conversations WHERE user_id=%s", (request.state.user_id,)
         )

@@ -10,7 +10,8 @@ const menu = $("#menu"),
   progress = $("#progress"),
   status = $("#status");
 const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
-let files = [],
+let conversationId,
+  files = [],
   busy = false,
   uploading = false,
   loaded = false,
@@ -563,17 +564,25 @@ $("footer form").onsubmit = (e) => {
     question.focus();
     return;
   }
-  answer((_, receive) => stream("/api/chat", JSON.stringify({ question: text }), receive));
+  answer(async (_, receive) => {
+    const body = JSON.stringify({ question: text, conversation_id: conversationId });
+    const result = await stream("/api/chat", body, receive);
+    conversationId = result.conversation_id;
+    return result;
+  });
 };
 theme(document.body.dataset.theme);
 try {
-  const [docs, history] = await Promise.all([
+  const [docs, chats] = await Promise.all([
     requestJson("/api/documents"),
-    requestJson("/api/history"),
+    requestJson("/api/conversations"),
   ]);
   files = docs.documents;
   listFiles();
-  for (const m of history.messages) {
+  conversationId = chats.conversations[0]?.id;
+  const messagesUrl = "/api/conversations/" + conversationId + "/messages";
+  const history = conversationId ? (await requestJson(messagesUrl)).messages : [];
+  for (const m of history) {
     if (m.role === "user") user(m.content);
     else await answer(() => ({ text: m.content, sources: m.sources }), true);
   }

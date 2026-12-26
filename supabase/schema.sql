@@ -25,13 +25,25 @@ create table chunks (
     foreign key (user_id, document_id, page_number) references pages on delete cascade
 );
 
+create table conversations (
+    user_id uuid not null references auth.users(id) on delete cascade,
+    id uuid not null default gen_random_uuid(),
+    title text not null,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    primary key (user_id, id)
+);
+
 create table messages (
     user_id uuid references auth.users(id) on delete cascade,
     id bigint generated always as identity,
     role text not null check (role in ('user', 'assistant')),
     content text not null,
     sources jsonb not null default '[]',
-    primary key (user_id, id)
+    conversation_id uuid not null,
+    primary key (user_id, id),
+    constraint messages_conversation_fk foreign key (user_id, conversation_id)
+        references conversations (user_id, id) on delete cascade
 );
 
 create table document_insights (
@@ -43,8 +55,11 @@ create table document_insights (
     foreign key (user_id, document_id) references documents on delete cascade
 );
 
+create index conversations_recent_idx on conversations (user_id, updated_at desc);
+
 alter table documents enable row level security;
 alter table pages enable row level security;
 alter table chunks enable row level security;
 alter table messages enable row level security;
+alter table conversations enable row level security;
 alter table document_insights enable row level security;

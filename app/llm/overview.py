@@ -5,13 +5,11 @@ from psycopg import Connection
 from app.llm.gemini import GeminiModel
 from app.llm.insights import summarize
 from app.llm.sources import public_sources
-from app.storage.db import save_exchange
 
 
 def answer_overview(
     connection: Connection,
     user_id: str,
-    question: str,
     build_model: Callable[[str], GeminiModel],
 ) -> tuple[str, tuple[dict[str, object], ...]]:
     documents = connection.execute(
@@ -38,5 +36,4 @@ def answer_overview(
         sources.append({"document_id": document_id})
     answer = "\n\n".join(summaries) or "I couldn't find that in your documents."
     public = public_sources(connection, user_id, tuple(sources))
-    save_exchange(connection, user_id, question, answer, public)
     return answer, public

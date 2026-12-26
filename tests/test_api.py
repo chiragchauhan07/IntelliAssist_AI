@@ -112,7 +112,7 @@ def test_auth_required_and_public_config(monkeypatch) -> None:
         assert client.get("/api/documents").status_code == 401
         assert (
             client.get(
-                "/api/history", headers={"Authorization": "Bearer invalid"}
+                "/api/conversations", headers={"Authorization": "Bearer invalid"}
             ).status_code
             == 401
         )
@@ -197,13 +197,13 @@ def test_chat_sse_keeps_db_open_and_adds_filename_without_text_page(api) -> None
     assert "page_number" not in data["sources"][0]
     assert model.stream_calls == 1
     assert closed[-1]
-    history = client.get("/api/history")
+    history = client.get(f"/api/conversations/{data['conversation_id']}/messages")
     assert [message["role"] for message in history.json()["messages"]] == [
         "user",
         "assistant",
     ]
-    assert client.delete("/api/history").status_code == 204
-    assert client.get("/api/history").json() == {"messages": []}
+    assert client.delete("/api/conversations").status_code == 204
+    assert client.get("/api/conversations").json() == {"conversations": []}
     assert "page_number" not in history.json()["messages"][1]["sources"][0]
 
 
@@ -343,12 +343,14 @@ def test_history_keeps_sources_and_marks_deleted_document(api) -> None:
         upload(client, "source.txt", b"The document says this.")
     )["documents"][0]["id"]
     client.post("/api/chat", json={"question": "What does it say?"})
-    before = client.get("/api/history").json()["messages"][1]["sources"]
+    cid = client.get("/api/conversations").json()["conversations"][0]["id"]
+    url = f"/api/conversations/{cid}/messages"
+    before = client.get(url).json()["messages"][1]["sources"]
     assert before[0]["filename"] == "source.txt"
     assert before[0]["available"] is True
 
     client.delete(f"/api/documents/{document_id}")
-    after = client.get("/api/history").json()["messages"][1]["sources"]
+    after = client.get(url).json()["messages"][1]["sources"]
     assert after[0]["available"] is False
 
 
@@ -527,14 +529,53 @@ def test_clear_actions_are_scoped_to_the_owner(api):
         client.headers["X-Test-User"] = account
         upload(client, "note.txt", b"Orchid care requires water.")
         client.post("/api/chat", json={"question": "Orchid care?"})
-        assert len(client.get("/api/history").json()["messages"]) == 2
-    assert client.delete("/api/history").status_code == 204
-    assert not client.get("/api/history").json()["messages"]
+        assert len(latest_messages(client)) == 2
+    assert client.delete("/api/conversations").status_code == 204
+    assert not client.get("/api/conversations").json()["conversations"]
     assert client.get("/api/documents").json()["documents"]
     client.post("/api/chat", json={"question": "Orchid care?"})
     assert client.delete("/api/workspace").status_code == 204
     assert not client.get("/api/documents").json()["documents"]
-    assert not client.get("/api/history").json()["messages"]
+    assert not client.get("/api/conversations").json()["conversations"]
     client.headers["X-Test-User"] = OWNER
     assert client.get("/api/documents").json()["documents"]
-    assert len(client.get("/api/history").json()["messages"]) == 2
+    assert len(latest_messages(client)) == 2
+
+
+def latest_messages(client):
+    cid = client.get("/api/conversations").json()["conversations"][0]["id"]
+    return client.get(f"/api/conversations/{cid}/messages").json()["messages"]
+
+
+def test_conversation_ownership_and_activity(api):
+    client, _, model, _ = api
+    upload(client, "note.txt", b"Orchid watering instructions.")
+
+    def ask(question, cid=None):
+        response = client.post(
+            "/api/chat", json={"question": question, "conversation_id": cid}
+        )
+        return upload_events(response)[-1][1]["conversation_id"]
+
+    question = "Orchid watering? " * 8
+    first = ask(question)
+    second = ask("Orchid care?")
+    assert first != second and model.invoke_calls == 0
+    url = f"/api/conversations/{first}"
+    client.headers["X-Test-User"] = OTHER
+    assert client.get("/api/conversations").json() == {"conversations": []}
+    assert client.get(url + "/messages").status_code == 404
+    assert client.delete(url).status_code == 404
+    response = client.post(
+        "/api/chat", json={"question": "hi", "conversation_id": first}
+    )
+    assert response.status_code == 404
+    client.headers["X-Test-User"] = OWNER
+    assert ask("When?", first) == first
+    chats = client.get("/api/conversations").json()["conversations"]
+    assert [c["id"] for c in chats] == [first, second]
+    assert chats[0]["title"] == question[:80]
+    assert len(latest_messages(client)) == 4
+    assert client.delete(url).status_code == 204
+    assert client.get(url + "/messages").status_code == 404
+    assert len(latest_messages(client)) == 2
