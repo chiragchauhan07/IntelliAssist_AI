@@ -1,7 +1,9 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 
 from app.api import (
@@ -11,6 +13,7 @@ from app.api import (
     get_intent_classifier,
     get_model_builder,
 )
+from app.auth import authenticate
 from app.llm.sources import public_sources
 from app.main import app
 from app.retrieval.index import SessionIndexStore
@@ -63,6 +66,12 @@ def api(tmp_path):
             connection.close()
             closed.append(True)
 
+    default_user = str(uuid4())
+
+    def fake_auth(request: Request):
+        request.state.session_id = request.headers.get("X-Test-User", default_user)
+
+    app.dependency_overrides[authenticate] = fake_auth
     app.dependency_overrides[get_db] = db_dependency
     app.dependency_overrides[get_indexes] = lambda: indexes
     app.dependency_overrides[get_embedder] = lambda: embedder
@@ -102,33 +111,30 @@ def upload_events(response):
     return events
 
 
-def test_session_cookie_is_random_http_only_and_same_site(api) -> None:
-    client, _, _, _, _, _ = api
-
-    first = client.get("/api/documents")
-    cookie = first.headers["set-cookie"].lower()
-
-    assert first.status_code == 200
-    assert "httponly" in cookie
-    assert "samesite=lax" in cookie
-    assert client.cookies.get("intelliassist_session")
-
-
-def test_session_cookie_is_secure_in_production(api, monkeypatch) -> None:
+def test_auth_required_and_public_config(monkeypatch) -> None:
     from app.config import settings
 
-    client, *_ = api
-    monkeypatch.setattr(settings, "environment", "production")
-
-    response = client.get("/api/documents")
-
-    assert "secure" in response.headers["set-cookie"].lower()
+    monkeypatch.setattr(settings, "supabase_publishable_key", "sb_publishable_example")
+    with TestClient(app) as client:
+        config = client.get("/api/config")
+        assert config.json() == {
+            "url": settings.supabase_url,
+            "publishableKey": "sb_publishable_example",
+        }
+        assert "set-cookie" not in config.headers
+        assert client.get("/api/documents").status_code == 401
+        assert (
+            client.get(
+                "/api/history", headers={"Authorization": "Bearer invalid"}
+            ).status_code
+            == 401
+        )
 
 
 def test_documents_are_isolated_for_read_delete_and_summary(api) -> None:
     _, _, _, model, _, _ = api
     owner = TestClient(app)
-    other = TestClient(app)
+    other = TestClient(app, headers={"X-Test-User": str(uuid4())})
     try:
         document_id = upload_result(
             upload(owner, "private.txt", b"Private document content.")
@@ -404,7 +410,7 @@ def test_concurrent_uploads_keep_sqlite_and_faiss_in_sync(api) -> None:
         with TestClient(app) as client:
             response = client.post(
                 "/api/documents",
-                headers={"Cookie": f"intelliassist_session={session_id}"},
+                headers={"X-Test-User": session_id},
                 files={"files": (filename, b"Orchid text in this file.", "text/plain")},
             )
             return response.status_code, upload_result(response)
@@ -484,3 +490,47 @@ def test_failed_extraction_event(api) -> None:
     failed = events[-2][1]
     assert failed["step"] == "extraction" and failed["state"] == "error"
     assert failed["details"]["reason"] == events[-1][1]["documents"][0]["reason"]
+
+
+def test_verifies_signed_identity(monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    from app.config import settings
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    monkeypatch.setattr(
+        "app.auth.signing_keys",
+        lambda issuer: SimpleNamespace(
+            get_signing_key_from_jwt=lambda token: SimpleNamespace(key=key.public_key())
+        ),
+    )
+    claims = dict(
+        sub=str(uuid4()),
+        aud="authenticated",
+        iss=settings.supabase_url.rstrip("/") + "/auth/v1",
+        exp=int(time.time()) + 600,
+    )
+    request = Request({"type": "http"})
+    for change in [
+        dict(exp=0),
+        dict(iss="other"),
+        dict(aud="other"),
+        dict(sub="bad"),
+        {},
+        None,
+    ]:
+        signer = ec.generate_private_key(ec.SECP256R1()) if change == {} else key
+        token = jwt.encode(claims | (change or {}), signer, algorithm="ES256")
+        credentials = SimpleNamespace(credentials=token)
+        if change is None:
+            authenticate(request, credentials)
+            assert request.state.session_id == claims["sub"]
+        else:
+            from fastapi import HTTPException
+
+            with pytest.raises(HTTPException):
+                authenticate(request, credentials)

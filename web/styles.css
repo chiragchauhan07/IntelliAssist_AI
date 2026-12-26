@@ -61,7 +61,7 @@ svg {
 }
 header,
 nav,
-form,
+footer form,
 .head,
 .row,
 #tiles,
@@ -251,7 +251,7 @@ small {
 footer {
   padding: 12px 16px max(24px, env(safe-area-inset-bottom));
 }
-form {
+footer form {
   max-width: 710px;
   margin: auto;
   padding: 9px;
@@ -261,10 +261,10 @@ form {
   box-shadow: 0 6px 24px #0001;
   background: var(--paper);
 }
-form:focus-within {
+footer form:focus-within {
   border-color: var(--muted);
 }
-form > button,
+footer form > button,
 .person {
   display: grid;
   place-items: center;
@@ -275,7 +275,7 @@ form > button,
   height: 50px;
   flex: none;
 }
-form > button svg {
+footer form > button svg {
   width: 24px;
   height: 24px;
 }
@@ -287,7 +287,7 @@ input {
 input:focus-visible {
   outline: none;
 }
-form:has(input:focus-visible) {
+footer form:has(input:focus-visible) {
   outline: 2px solid var(--ink);
 }
 #menu {
@@ -495,11 +495,11 @@ details details summary:before {
   main {
     padding-block: 10px 18px;
   }
-  form {
+  footer form {
     padding: 6px;
     gap: 8px;
   }
-  form > button {
+  footer form > button {
     width: 40px;
     height: 40px;
   }
@@ -514,3 +514,22 @@ details details summary:before {
     transition: none !important;
   }
 }
+
+.signed-out > :not(#account), body:not(.signed-out) #account {display:none!important}
+#account {width:min(390px,90%);margin:auto;padding:32px 0}
+#account>h2 {font-weight:600;margin-bottom:22px}
+#auth,#settings {display:grid;gap:16px}
+#auth input:not([type=radio]),#settings input:not([type=radio]),#auth button,#settings button {
+  display:block;width:100%;border:1px solid var(--rule);border-radius:12px;padding:12px;margin-top:4px
+}
+#auth #submit-auth,#settings button[type=submit]{background:var(--ink);color:var(--paper)}
+#switch {text-align:center;text-decoration:underline}
+#auth-error {color:var(--error);margin:0}
+#auth-error:empty {display:none}
+fieldset {min-width:0;border:0;margin:0;padding:0;display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+legend {padding:0 0 10px}
+fieldset label {position:relative;cursor:pointer}
+fieldset input {position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+fieldset img {display:block;width:100%;border-radius:50%}
+fieldset input:is(:focus-visible,:checked)+img {outline:2px solid var(--ink);outline-offset:2px}
+[hidden] {display:none!important}

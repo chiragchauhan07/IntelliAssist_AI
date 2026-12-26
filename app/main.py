@@ -1,18 +1,18 @@
-import secrets
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api import router
+from app.auth import authenticate
 from app.config import settings
 from app.ingest.extract import IngestionError
 
 app = FastAPI(title="IntelliAssist AI")
-app.include_router(router)
+app.include_router(router, dependencies=[Depends(authenticate)])
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 app.mount("/web", StaticFiles(directory=WEB_DIR), name="web")
 
@@ -27,21 +27,14 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.middleware("http")
-async def session_cookie(request: Request, call_next):
-    session_id = request.cookies.get("intelliassist_session")
-    if not session_id or len(session_id) > 128:
-        session_id = secrets.token_urlsafe(32)
-    request.state.session_id = session_id
-    response = await call_next(request)
-    response.set_cookie(
-        "intelliassist_session",
-        session_id,
-        httponly=True,
-        samesite="lax",
-        secure=settings.environment.lower() == "production",
-    )
-    return response
+@app.get("/api/config")
+def config() -> dict[str, str]:
+    if not settings.supabase_publishable_key.startswith("sb_publishable_"):
+        raise StarletteHTTPException(503, "Account configuration is unavailable.")
+    return {
+        "url": settings.supabase_url,
+        "publishableKey": settings.supabase_publishable_key,
+    }
 
 
 @app.exception_handler(StarletteHTTPException)

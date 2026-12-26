@@ -1,3 +1,4 @@
+import {api} from "./auth.js";
 import { createLiveOrb, dots } from "./orbs.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -158,7 +159,7 @@ function chain(parent, title) {
   };
 }
 async function stream(url, body, onEvent) {
-  const response = await fetch(url, {
+  const response = await api(url, {
     method: "POST",
     body,
     headers: typeof body === "string" ? { "Content-Type": "application/json" } : {},
@@ -292,7 +293,7 @@ function element(tag, className, text) {
 }
 
 async function requestJson(url, options = {}) {
-  const response = await fetch(url, { credentials: "same-origin", ...options });
+  const response = await api(url, { credentials: "same-origin", ...options });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw new Error(data.error?.message || "The request failed. Please try again.");
@@ -466,7 +467,7 @@ async function answer(work, history = false) {
     }
   }
 }
-$("form").onsubmit = (e) => {
+$("footer form").onsubmit = (e) => {
   e.preventDefault();
   if (question.disabled) return;
   status.textContent = "";
