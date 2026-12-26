@@ -1,8 +1,8 @@
 import json
-import sqlite3
 from collections.abc import Callable
 from typing import Literal
 
+from psycopg import Connection
 from pydantic import BaseModel
 
 from app.llm.gemini import GeminiModel, with_fallback
@@ -32,32 +32,36 @@ def _limited_text(text: str) -> tuple[str, bool]:
     return text[:MAX_INSIGHT_CHARS], len(text) > MAX_INSIGHT_CHARS
 
 
-def _cached(connection: sqlite3.Connection, document_id: int, kind: str) -> str | None:
+def _cached(
+    connection: Connection, user_id: str, document_id: int, kind: str
+) -> str | None:
     row = connection.execute(
-        "SELECT content FROM document_insights WHERE document_id = ? AND kind = ?",
-        (document_id, kind),
+        "SELECT content FROM document_insights WHERE user_id=%s AND document_id = "
+        "%s AND kind = %s",
+        (user_id, document_id, kind),
     ).fetchone()
     return row[0] if row else None
 
 
 def _save(
-    connection: sqlite3.Connection, document_id: int, kind: str, content: str
+    connection: Connection, user_id: str, document_id: int, kind: str, content: str
 ) -> None:
     connection.execute(
-        "INSERT OR REPLACE INTO document_insights VALUES (?, ?, ?)",
-        (document_id, kind, content),
+        "INSERT INTO document_insights VALUES (%s,%s,%s,%s) ON CONFLICT "
+        "(user_id,document_id,kind) DO UPDATE SET content=excluded.content",
+        (user_id, document_id, kind, content),
     )
-    connection.commit()
 
 
 def summarize(
-    connection: sqlite3.Connection,
+    connection: Connection,
+    user_id: str,
     document_id: int,
     text: str,
     kind: SummaryKind,
     build_model: Callable[[str], GeminiModel],
 ) -> str:
-    cached = _cached(connection, document_id, kind)
+    cached = _cached(connection, user_id, document_id, kind)
     if cached is not None:
         return cached
     text, partial = _limited_text(text)
@@ -78,17 +82,18 @@ def summarize(
         raise
     if partial:
         result += f"\n\n{PARTIAL_NOTICE}"
-    _save(connection, document_id, kind, result)
+    _save(connection, user_id, document_id, kind, result)
     return result
 
 
 def analyze_sentiment(
-    connection: sqlite3.Connection,
+    connection: Connection,
+    user_id: str,
     document_id: int,
     text: str,
     build_model: Callable[[str], GeminiModel],
 ) -> tuple[Sentiment, bool]:
-    cached = _cached(connection, document_id, "sentiment")
+    cached = _cached(connection, user_id, document_id, "sentiment")
     if cached is not None:
         data = json.loads(cached)
         return Sentiment.model_validate(data), data["partial"]
@@ -113,6 +118,7 @@ def analyze_sentiment(
         raise InvalidModelResponse("The sentiment response was invalid.") from error
     _save(
         connection,
+        user_id,
         document_id,
         "sentiment",
         json.dumps({**result.model_dump(), "partial": partial}),

@@ -1,13 +1,12 @@
-import sqlite3
 from dataclasses import dataclass
 
 import faiss
 import numpy as np
+from psycopg import Connection
 from sklearn.feature_extraction.text import TfidfVectorizer
 
 from app.progress import step
 from app.retrieval.embedder import Embedder
-from app.retrieval.index import SessionIndexStore
 
 SEMANTIC_THRESHOLD = 0.10
 TFIDF_THRESHOLD = 0.25
@@ -29,30 +28,25 @@ class RetrievalResult:
 
 
 def retrieve(
-    connection: sqlite3.Connection,
-    session_id: str,
+    connection: Connection,
+    user_id: str,
     query: str,
     embedder: Embedder,
-    indexes: SessionIndexStore,
     semantic_threshold: float = SEMANTIC_THRESHOLD,
     tfidf_threshold: float = TFIDF_THRESHOLD,
 ) -> list[RetrievalResult]:
     rows = connection.execute(
-        """SELECT c.id, c.document_id, c.page_number, c.start_offset,
-                  c.end_offset, p.page_text
-           FROM chunks AS c
-           JOIN pages AS p
-             ON p.document_id = c.document_id AND p.page_number = c.page_number
-           JOIN documents AS d ON d.id = c.document_id
-           WHERE d.session_id = ?""",
-        (session_id,),
+        """SELECT c.embedding,c.document_id,c.page_number,c.start_offset,
+                  c.end_offset,p.page_text
+           FROM chunks c JOIN pages p USING (user_id,document_id,page_number)
+           WHERE c.user_id=%s ORDER BY c.document_id,c.page_number,c.start_offset""",
+        (user_id,),
     ).fetchall()
     if not rows:
         return []
 
-    chunk_ids = [row[0] for row in rows]
+    chunk_ids = range(len(rows))
     texts = [row[5][row[3] : row[4]] for row in rows]
-    text_by_id = dict(zip(chunk_ids, texts, strict=True))
     with step(
         "keyword", "Keyword search", library="scikit-learn TF-IDF", chunks=len(rows)
     ) as info:
@@ -65,7 +59,9 @@ def retrieve(
 
         info["score"] = float(max(lexical_scores))
     with step("semantic", "Semantic search", library="FAISS", chunks=len(rows)) as info:
-        index = indexes.load(session_id)
+        vectors = np.asarray([row[0] for row in rows], dtype=np.float32)
+        index = faiss.IndexFlatIP(vectors.shape[1])
+        index.add(vectors)
         query_vector = np.asarray(embedder.embed([query]), dtype=np.float32).copy()
         faiss.normalize_L2(query_vector)
         semantic_scores, semantic_ids = index.search(query_vector, len(rows))
@@ -74,9 +70,6 @@ def retrieve(
             for chunk_id, score in zip(semantic_ids[0], semantic_scores[0], strict=True)
             if chunk_id >= 0
         }
-        if set(semantic_by_id) != set(chunk_ids):
-            raise RuntimeError("The session vector index does not match its chunks.")
-
         semantic_order = sorted(chunk_ids, key=semantic_by_id.get, reverse=True)
         info["score"] = max(semantic_by_id.values())
     with step(
@@ -107,14 +100,14 @@ def retrieve(
         )
         if not info["passed"]:
             return []
-    row_by_id = {row[0]: row for row in rows}
+
     return [
         RetrievalResult(
-            document_id=row_by_id[chunk_id][1],
-            page_number=row_by_id[chunk_id][2],
-            start_offset=row_by_id[chunk_id][3],
-            end_offset=row_by_id[chunk_id][4],
-            text=text_by_id[chunk_id],
+            document_id=rows[chunk_id][1],
+            page_number=rows[chunk_id][2],
+            start_offset=rows[chunk_id][3],
+            end_offset=rows[chunk_id][4],
+            text=texts[chunk_id],
             semantic_score=semantic_by_id[chunk_id],
             tfidf_score=float(tfidf_by_id[chunk_id]),
             semantic_rank=semantic_ranks[chunk_id],

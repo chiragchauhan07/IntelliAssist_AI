@@ -1,7 +1,8 @@
 import re
-import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
+
+from psycopg import Connection
 
 from app.llm.gemini import FALLBACK_MODEL, PRIMARY_MODEL, GeminiModel, with_fallback
 from app.llm.intent import Intent
@@ -9,7 +10,6 @@ from app.llm.overview import answer_overview
 from app.llm.sources import public_sources
 from app.progress import step
 from app.retrieval.embedder import Embedder
-from app.retrieval.index import SessionIndexStore
 from app.retrieval.search import RetrievalResult, retrieve
 from app.storage.db import recent_messages, save_exchange
 
@@ -53,20 +53,18 @@ def _clean_citations(
 class AnswerService:
     def __init__(
         self,
-        connection: sqlite3.Connection,
+        connection: Connection,
         embedder: Embedder,
-        indexes: SessionIndexStore,
         classify_intent: Callable[[str], Intent],
         build_model: Callable[[str], GeminiModel],
     ) -> None:
         self.connection = connection
         self.embedder = embedder
-        self.indexes = indexes
         self.classify_intent = classify_intent
         self.build_model = build_model
 
-    def stream(self, session_id: str, question: str) -> Iterator[AnswerEvent]:
-        history = recent_messages(self.connection, session_id)
+    def stream(self, user_id: str, question: str) -> Iterator[AnswerEvent]:
+        history = recent_messages(self.connection, user_id)
         with step("intent", "Identify request") as info:
             intent = self.classify_intent(question)
             info["intent"] = intent
@@ -79,7 +77,7 @@ class AnswerService:
 
             with step("overview", "Summarize documents") as info:
                 answer, sources = answer_overview(
-                    self.connection, session_id, question, build
+                    self.connection, user_id, question, build
                 )
                 info["documents"] = len(sources)
                 info["calls"] = len(models)
@@ -94,7 +92,7 @@ class AnswerService:
             return
         if intent == "small_talk":
             yield from self._fixed_reply(
-                session_id, question, intent, "Hi! Ask me about your documents."
+                user_id, question, intent, "Hi! Ask me about your documents."
             )
             return
         model_name = PRIMARY_MODEL
@@ -121,12 +119,10 @@ class AnswerService:
                 )
                 return
 
-        results = retrieve(
-            self.connection, session_id, search_query, self.embedder, self.indexes
-        )
+        results = retrieve(self.connection, user_id, search_query, self.embedder)
         if not results:
             yield from self._fixed_reply(
-                session_id, question, intent, "I couldn't find that in your documents."
+                user_id, question, intent, "I couldn't find that in your documents."
             )
             return
 
@@ -179,14 +175,14 @@ class AnswerService:
                 if answer.startswith(NOT_FOUND)
                 else public_sources(
                     self.connection,
-                    session_id,
+                    user_id,
                     self._cited_sources(answer, results),
                 )
             )
             if answer.startswith(NOT_FOUND):
                 answer = NOT_FOUND
             info["sources"] = len(sources)
-        save_exchange(self.connection, session_id, question, answer, sources)
+        save_exchange(self.connection, user_id, question, answer, sources)
         yield AnswerEvent(
             "final",
             answer,
@@ -197,10 +193,10 @@ class AnswerService:
         )
 
     def _fixed_reply(
-        self, session_id: str, question: str, intent: Intent, text: str
+        self, user_id: str, question: str, intent: Intent, text: str
     ) -> Iterator[AnswerEvent]:
         yield AnswerEvent("token", text)
-        save_exchange(self.connection, session_id, question, text)
+        save_exchange(self.connection, user_id, question, text)
         yield AnswerEvent("final", text, model=None, intent=intent)
 
     @staticmethod

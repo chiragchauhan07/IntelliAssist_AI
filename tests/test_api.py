@@ -7,17 +7,18 @@ from fastapi import Request
 from fastapi.testclient import TestClient
 
 from app.api import (
+    _chat_requests,
     get_db,
     get_embedder,
-    get_indexes,
     get_intent_classifier,
     get_model_builder,
 )
 from app.auth import authenticate
 from app.llm.sources import public_sources
 from app.main import app
-from app.retrieval.index import SessionIndexStore
-from app.storage.db import connect, initialize_database
+
+OWNER = "00000000-0000-0000-0000-000000000001"
+OTHER = "00000000-0000-0000-0000-000000000002"
 
 
 class FakeEmbedder:
@@ -48,32 +49,26 @@ class FakeModel:
 
 
 @pytest.fixture
-def api(tmp_path):
-    database = tmp_path / "app.sqlite3"
-    indexes = SessionIndexStore(tmp_path / "faiss")
+def api(database, connection, request):
     embedder = FakeEmbedder()
     model = FakeModel()
-    connections = []
     closed = []
 
     def db_dependency():
-        connection = connect(database)
-        initialize_database(connection)
-        connections.append(connection)
-        try:
+        if getattr(request, "param", False):
+            with database() as db:
+                yield db
+            closed.append(db.closed)
+        else:
             yield connection
-        finally:
-            connection.close()
-            closed.append(True)
 
-    default_user = str(uuid4())
+    _chat_requests.clear()
 
     def fake_auth(request: Request):
-        request.state.session_id = request.headers.get("X-Test-User", default_user)
+        request.state.user_id = request.headers.get("X-Test-User", OWNER)
 
     app.dependency_overrides[authenticate] = fake_auth
     app.dependency_overrides[get_db] = db_dependency
-    app.dependency_overrides[get_indexes] = lambda: indexes
     app.dependency_overrides[get_embedder] = lambda: embedder
     app.dependency_overrides[get_intent_classifier] = lambda: (
         lambda question: (
@@ -84,7 +79,7 @@ def api(tmp_path):
     )
     app.dependency_overrides[get_model_builder] = lambda: lambda _: model
     with TestClient(app) as client:
-        yield client, database, indexes, model, connections, closed
+        yield client, database, model, closed
     app.dependency_overrides.clear()
 
 
@@ -132,9 +127,9 @@ def test_auth_required_and_public_config(monkeypatch) -> None:
 
 
 def test_documents_are_isolated_for_read_delete_and_summary(api) -> None:
-    _, _, _, model, _, _ = api
+    _, _, model, _ = api
     owner = TestClient(app)
-    other = TestClient(app, headers={"X-Test-User": str(uuid4())})
+    other = TestClient(app, headers={"X-Test-User": OTHER})
     try:
         document_id = upload_result(
             upload(owner, "private.txt", b"Private document content.")
@@ -157,7 +152,7 @@ def test_documents_are_isolated_for_read_delete_and_summary(api) -> None:
 
 
 def test_summary_and_sentiment_are_cached_per_document(api) -> None:
-    client, _, _, model, _, _ = api
+    client, _, model, _ = api
     document_id = upload_result(upload(client, "notes.txt", b"Some useful notes."))[
         "documents"
     ][0]["id"]
@@ -181,7 +176,7 @@ def test_summary_and_sentiment_are_cached_per_document(api) -> None:
 
 
 def test_large_summary_uses_one_call_without_truncation(api) -> None:
-    client, _, _, model, _, _ = api
+    client, _, model, _ = api
     document_id = upload_result(
         upload(client, "long.txt", ("A section has useful facts. " * 500).encode())
     )["documents"][0]["id"]
@@ -195,8 +190,9 @@ def test_large_summary_uses_one_call_without_truncation(api) -> None:
     assert "Only part of the document was analyzed" not in response.json()["summary"]
 
 
+@pytest.mark.parametrize("api", [True], indirect=True)
 def test_chat_sse_keeps_db_open_and_adds_filename_without_text_page(api) -> None:
-    client, _, _, model, _, closed = api
+    client, _, model, closed = api
     upload(client, "report.txt", b"The document says this.")
 
     response = client.post("/api/chat", json={"question": "What does it say?"})
@@ -220,7 +216,7 @@ def test_chat_sse_keeps_db_open_and_adds_filename_without_text_page(api) -> None
 
 
 def test_overview_chat_summarizes_every_owned_document_without_retrieval(api) -> None:
-    client, _, _, model, _, _ = api
+    client, _, model, _ = api
     upload(client, "one.txt", b"First document.")
     upload(client, "two.txt", b"Second document.")
 
@@ -237,7 +233,7 @@ def test_overview_chat_summarizes_every_owned_document_without_retrieval(api) ->
 
 
 def test_topic_summary_uses_normal_retrieval(api) -> None:
-    client, _, _, model, _, _ = api
+    client, _, model, _ = api
     upload(client, "refund.txt", b"Refunds require a receipt within 30 days.")
 
     response = client.post(
@@ -402,15 +398,16 @@ def test_chat_question_length_and_rate_limit(api, monkeypatch) -> None:
     assert limited.json()["error"]["code"] == "http_429"
 
 
-def test_concurrent_uploads_keep_sqlite_and_faiss_in_sync(api) -> None:
-    _, database, indexes, _, _, _ = api
-    session_id = "parallel-session"
+@pytest.mark.parametrize("api", [True], indirect=True)
+def test_concurrent_uploads_save_both_embeddings(api) -> None:
+    _, database, _, _ = api
+    user_id = OWNER
 
     def concurrent_upload(filename: str):
         with TestClient(app) as client:
             response = client.post(
                 "/api/documents",
-                headers={"X-Test-User": session_id},
+                headers={"X-Test-User": user_id},
                 files={"files": (filename, b"Orchid text in this file.", "text/plain")},
             )
             return response.status_code, upload_result(response)
@@ -419,28 +416,25 @@ def test_concurrent_uploads_keep_sqlite_and_faiss_in_sync(api) -> None:
         results = list(pool.map(concurrent_upload, ["a.txt", "b.txt"]))
 
     assert [status for status, _ in results] == [200, 200]
-    connection = connect(database)
-    chunk_ids = [row[0] for row in connection.execute("SELECT id FROM chunks")]
-    assert len(chunk_ids) == 2
-    index = indexes.load(session_id)
-    assert index.ntotal == 2
-    import faiss
-
-    assert set(faiss.vector_to_array(index.id_map).tolist()) == set(chunk_ids)
+    connection = database()
+    rows = connection.execute(
+        "SELECT document_id,embedding FROM chunks WHERE user_id=%s", (OWNER,)
+    ).fetchall()
+    assert len(rows) == 2 and rows[0][0] != rows[1][0]
+    assert all(v for _, v in rows)
     connection.close()
 
 
-def test_saved_sources_only_show_pdf_page_numbers(tmp_path) -> None:
-    connection = connect(":memory:")
-    initialize_database(connection)
-    connection.executemany(
-        "INSERT INTO documents (id, session_id, filename) VALUES (?, ?, ?)",
-        [(1, "s", "notes.txt"), (2, "s", "paper.pdf")],
+def test_saved_sources_only_show_pdf_page_numbers(connection) -> None:
+    connection.cursor().executemany(
+        "INSERT INTO documents (id, user_id, filename) OVERRIDING SYSTEM VALUE "
+        "VALUES (%s, %s, %s)",
+        [(1, OWNER, "notes.txt"), (2, OWNER, "paper.pdf")],
     )
 
     sources = public_sources(
         connection,
-        "s",
+        OWNER,
         (
             {"document_id": 1, "page_number": 1, "label": "[S1]"},
             {"document_id": 2, "page_number": 2, "label": "[S2]"},
@@ -449,11 +443,10 @@ def test_saved_sources_only_show_pdf_page_numbers(tmp_path) -> None:
 
     assert "page_number" not in sources[0]
     assert sources[1]["page_number"] == 2
-    connection.close()
 
 
 def test_chat_progress_and_fallback(api, monkeypatch) -> None:
-    client, _, _, model, *_ = api
+    client, _, model, _ = api
     upload(client, "one.txt", b"Orchid watering.")
 
     def respond(prompt):
@@ -528,9 +521,28 @@ def test_verifies_signed_identity(monkeypatch):
         credentials = SimpleNamespace(credentials=token)
         if change is None:
             authenticate(request, credentials)
-            assert request.state.session_id == claims["sub"]
+            assert request.state.user_id == claims["sub"]
         else:
             from fastapi import HTTPException
 
             with pytest.raises(HTTPException):
                 authenticate(request, credentials)
+
+
+def test_clear_actions_are_scoped_to_the_owner(api):
+    client, *_ = api
+    for account in (OWNER, OTHER):
+        client.headers["X-Test-User"] = account
+        upload(client, "note.txt", b"Orchid care requires water.")
+        client.post("/api/chat", json={"question": "Orchid care?"})
+        assert len(client.get("/api/history").json()["messages"]) == 2
+    assert client.delete("/api/history").status_code == 204
+    assert not client.get("/api/history").json()["messages"]
+    assert client.get("/api/documents").json()["documents"]
+    client.post("/api/chat", json={"question": "Orchid care?"})
+    assert client.delete("/api/workspace").status_code == 204
+    assert not client.get("/api/documents").json()["documents"]
+    assert not client.get("/api/history").json()["messages"]
+    client.headers["X-Test-User"] = OWNER
+    assert client.get("/api/documents").json()["documents"]
+    assert len(client.get("/api/history").json()["messages"]) == 2

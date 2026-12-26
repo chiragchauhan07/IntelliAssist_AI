@@ -1,17 +1,18 @@
-import sqlite3
 from pathlib import PurePath
+
+from psycopg import Connection
 
 
 def public_sources(
-    connection: sqlite3.Connection,
-    session_id: str,
+    connection: Connection,
+    user_id: str,
     sources: tuple[dict[str, object], ...],
 ) -> tuple[dict[str, object], ...]:
     public = []
     for source in sources:
         row = connection.execute(
-            "SELECT filename FROM documents WHERE id = ? AND session_id = ?",
-            (source["document_id"], session_id),
+            "SELECT filename FROM documents WHERE id = %s AND user_id = %s",
+            (source["document_id"], user_id),
         ).fetchone()
         if row is None:
             continue

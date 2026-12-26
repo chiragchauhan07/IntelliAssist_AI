@@ -1,19 +1,21 @@
-import sqlite3
+import faiss
+import numpy as np
+from psycopg import Connection
 
 from app.ingest.chunk import split_pages
-from app.ingest.extract import extract_pages
+from app.ingest.extract import IngestionError, extract_pages
 from app.progress import step
 from app.retrieval.embedder import Embedder
-from app.retrieval.index import SessionIndexStore
+
+MAX_DOCUMENTS = 5
 
 
 def ingest_document(
-    connection: sqlite3.Connection,
+    connection: Connection,
     filename: str,
     content: bytes,
-    session_id: str,
+    user_id: str,
     embedder: Embedder,
-    indexes: SessionIndexStore,
 ) -> int:
     pages = extract_pages(filename, content)
     with step("chunking", "Split passages", library="LangChain") as info:
@@ -26,88 +28,47 @@ def ingest_document(
     ) as info:
         vectors = embedder.embed([chunk.text for chunk in chunks])
         info["count"] = len(vectors)
-    with (
-        step("indexing", "Index in FAISS", count=len(chunks)),
-        indexes.lock_for(session_id),
-    ):
-        snapshot = indexes.snapshot(session_id)
-        connection.execute("BEGIN")
-        try:
-            cursor = connection.execute(
-                "INSERT INTO documents (session_id, filename) VALUES (?, ?)",
-                (session_id, filename),
+        vectors = np.asarray(vectors, dtype=np.float32).copy()
+        faiss.normalize_L2(vectors)
+    with step("indexing", "Save passages", count=len(chunks)), connection.transaction():
+        # Serialize the quota check across concurrent workers for this account.
+        connection.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (user_id,)
+        )
+        count = connection.execute(
+            "SELECT count(*) FROM documents WHERE user_id=%s", (user_id,)
+        ).fetchone()[0]
+        if count >= MAX_DOCUMENTS:
+            raise IngestionError("An account can contain at most 5 documents.")
+        doc = connection.execute(
+            "INSERT INTO documents(user_id,filename) VALUES (%s,%s) RETURNING id",
+            (user_id, filename),
+        ).fetchone()[0]
+        with connection.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO pages VALUES (%s,%s,%s,%s)",
+                ((user_id, doc, n, page) for n, page in enumerate(pages, 1)),
             )
-            document_id = int(cursor.lastrowid)
-            connection.executemany(
-                "INSERT INTO pages (document_id, page_number, page_text) "
-                "VALUES (?, ?, ?)",
-                ((document_id, number, text) for number, text in enumerate(pages, 1)),
-            )
-            connection.executemany(
-                "INSERT INTO chunks "
-                "(document_id, page_number, start_offset, end_offset) "
-                "VALUES (?, ?, ?, ?)",
+            cursor.executemany(
+                "INSERT INTO chunks VALUES (%s,%s,%s,%s,%s,%s)",
                 (
                     (
-                        document_id,
-                        chunk.page_number,
-                        chunk.start_offset,
-                        chunk.end_offset,
+                        user_id,
+                        doc,
+                        c.page_number,
+                        c.start_offset,
+                        c.end_offset,
+                        v.tolist(),
                     )
-                    for chunk in chunks
+                    for c, v in zip(chunks, vectors, strict=True)
                 ),
             )
-            chunk_ids = [
-                row[0]
-                for row in connection.execute(
-                    "SELECT id FROM chunks WHERE document_id = ? ORDER BY id",
-                    (document_id,),
-                )
-            ]
-            if chunk_ids:
-                indexes.add(
-                    session_id,
-                    chunk_ids,
-                    vectors,
-                )
-            connection.commit()
-        except Exception:
-            connection.rollback()
-            indexes.restore(session_id, snapshot)
-            raise
-        return document_id
+        return doc
 
 
-def delete_document(
-    connection: sqlite3.Connection,
-    document_id: int,
-    session_id: str,
-    indexes: SessionIndexStore,
-) -> bool:
-    with indexes.lock_for(session_id):
-        snapshot = indexes.snapshot(session_id)
-        connection.execute("BEGIN")
-        try:
-            chunk_ids = [
-                row[0]
-                for row in connection.execute(
-                    """SELECT c.id FROM chunks AS c
-                       JOIN documents AS d ON d.id = c.document_id
-                       WHERE c.document_id = ? AND d.session_id = ?""",
-                    (document_id, session_id),
-                )
-            ]
-            cursor = connection.execute(
-                "DELETE FROM documents WHERE id = ? AND session_id = ?",
-                (document_id, session_id),
-            )
-            if not cursor.rowcount:
-                connection.rollback()
-                return False
-            indexes.remove(session_id, chunk_ids)
-            connection.commit()
-            return True
-        except Exception:
-            connection.rollback()
-            indexes.restore(session_id, snapshot)
-            raise
+def delete_document(connection: Connection, document_id: int, user_id: str) -> bool:
+    return bool(
+        connection.execute(
+            "DELETE FROM documents WHERE id=%s AND user_id=%s", (document_id, user_id)
+        ).rowcount
+    )

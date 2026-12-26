@@ -38,6 +38,6 @@ def authenticate(
             audience="authenticated",
             options={"require": ["exp", "sub"]},
         )
-        request.state.session_id = str(UUID(claims["sub"]))
+        request.state.user_id = str(UUID(claims["sub"]))
     except (jwt.PyJWTError, ValueError, TypeError) as error:
         raise denied from error

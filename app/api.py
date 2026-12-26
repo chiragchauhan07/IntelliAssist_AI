@@ -1,5 +1,3 @@
-import json
-import sqlite3
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterator
@@ -9,11 +7,12 @@ from threading import Lock
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
+from psycopg import Connection
 from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.ingest.extract import IngestionError, validate_file
-from app.ingest.service import delete_document, ingest_document
+from app.ingest.service import MAX_DOCUMENTS, delete_document, ingest_document
 from app.llm.gemini import GeminiModel
 from app.llm.insights import (
     InvalidModelResponse,
@@ -26,12 +25,10 @@ from app.llm.intent import Intent, MiniLMIntentClassifier
 from app.llm.service import AnswerService
 from app.progress import select_file, step, stream_events
 from app.retrieval.embedder import FastEmbedder
-from app.retrieval.index import SessionIndexStore
-from app.storage.db import connect, initialize_database
+from app.storage.db import open_db
 
 router = APIRouter(prefix="/api")
 MAX_FILE_SIZE = 10 * 1024 * 1024
-MAX_DOCUMENTS = 5
 MAX_QUESTION_LENGTH = 4000
 CHAT_LIMIT = 20
 CHAT_WINDOW = 60
@@ -57,29 +54,19 @@ def get_intent_classifier() -> Callable[[str], Intent]:
     return MiniLMIntentClassifier(get_embedder()).classify
 
 
-@lru_cache(maxsize=1)
-def get_indexes() -> SessionIndexStore:
-    return SessionIndexStore(settings.data_dir / "faiss")
-
-
 def get_model_builder() -> Callable[[str], GeminiModel]:
     return lambda name: GeminiModel(name, settings.gemini_api_key)
 
 
-def get_db() -> Iterator[sqlite3.Connection]:
-    settings.data_dir.mkdir(parents=True, exist_ok=True)
-    connection = connect(settings.data_dir / "intelliassist.sqlite3")
-    initialize_database(connection)
-    try:
+def get_db() -> Iterator[Connection]:
+    with open_db() as connection:
         yield connection
-    finally:
-        connection.close()
 
 
-def _allow_chat(session_id: str) -> bool:
+def _allow_chat(user_id: str) -> bool:
     now = time.monotonic()
     with _chat_lock:
-        requests = _chat_requests[session_id]
+        requests = _chat_requests[user_id]
         while requests and requests[0] <= now - CHAT_WINDOW:
             requests.popleft()
         if len(requests) >= CHAT_LIMIT:
@@ -88,28 +75,27 @@ def _allow_chat(session_id: str) -> bool:
         return True
 
 
-def _session_documents(
-    connection: sqlite3.Connection, session_id: str
-) -> list[tuple[int, str]]:
+def _user_documents(connection: Connection, user_id: str) -> list[tuple[int, str]]:
     return connection.execute(
-        "SELECT id, filename FROM documents WHERE session_id = ? ORDER BY id",
-        (session_id,),
+        "SELECT id, filename FROM documents WHERE user_id = %s ORDER BY id",
+        (user_id,),
     ).fetchall()
 
 
 def _owned_document(
-    connection: sqlite3.Connection, session_id: str, document_id: int
+    connection: Connection, user_id: str, document_id: int
 ) -> tuple[str, list[tuple[int, str]]] | None:
     document = connection.execute(
-        "SELECT filename FROM documents WHERE id = ? AND session_id = ?",
-        (document_id, session_id),
+        "SELECT filename FROM documents WHERE id = %s AND user_id = %s",
+        (document_id, user_id),
     ).fetchone()
     if document is None:
         return None
     pages = connection.execute(
-        "SELECT page_number, page_text FROM pages WHERE document_id = ? "
+        "SELECT page_number, page_text FROM pages WHERE document_id = %s AND "
+        "user_id = %s "
         "ORDER BY page_number",
-        (document_id,),
+        (document_id, user_id),
     ).fetchall()
     return document[0], pages
 
@@ -118,11 +104,10 @@ def _owned_document(
 def upload_documents(
     request: Request,
     files: list[UploadFile] = File(...),
-    connection: sqlite3.Connection = Depends(get_db),
+    connection: Connection = Depends(get_db),
     embedder: FastEmbedder = Depends(get_embedder),
-    indexes: SessionIndexStore = Depends(get_indexes),
 ) -> StreamingResponse:
-    session_id = request.state.session_id
+    user_id = request.state.user_id
     if len(files) > MAX_DOCUMENTS:
         raise HTTPException(413, "Upload at most 5 files at a time.")
 
@@ -140,48 +125,43 @@ def upload_documents(
                     details={},
                 ),
             )
-        with indexes.lock_for(session_id):
-            count = len(_session_documents(connection, session_id))
-            for i, file in enumerate(files):
-                filename = file.filename or "upload"
-                select_file(i, filename)
-                try:
-                    with step("validation", "Validate file") as info:
-                        if count >= MAX_DOCUMENTS:
-                            raise IngestionError(
-                                "A session can contain at most 5 documents."
-                            )
-                        content = file.file.read(MAX_FILE_SIZE + 1)
-                        if len(content) > MAX_FILE_SIZE:
-                            raise IngestionError("File must be 10 MB or smaller.")
-                        validate_file(filename, content)
-                        info["bytes"] = len(content)
-                    document_id = ingest_document(
-                        connection, filename, content, session_id, embedder, indexes
-                    )
-                except Exception as exc:
-                    reason = (
-                        str(exc)
-                        if isinstance(exc, IngestionError)
-                        else "Processing failed. Please retry."
-                    )
-                    outcomes.append(
-                        dict(filename=filename, status="failed", reason=reason)
-                    )
-                    continue
-                count += 1
-                outcomes.append(dict(filename=filename, status="ready", id=document_id))
-                emit(
-                    "upload",
-                    dict(
-                        index=i,
-                        filename=filename,
-                        step="ready",
-                        label="Ready",
-                        state="done",
-                        details=dict(document_id=document_id),
-                    ),
+        for i, file in enumerate(files):
+            filename = file.filename or "upload"
+            select_file(i, filename)
+            try:
+                with step("validation", "Validate file") as info:
+                    if len(_user_documents(connection, user_id)) >= MAX_DOCUMENTS:
+                        raise IngestionError(
+                            "An account can contain at most 5 documents."
+                        )
+                    content = file.file.read(MAX_FILE_SIZE + 1)
+                    if len(content) > MAX_FILE_SIZE:
+                        raise IngestionError("File must be 10 MB or smaller.")
+                    validate_file(filename, content)
+                    info["bytes"] = len(content)
+                document_id = ingest_document(
+                    connection, filename, content, user_id, embedder
                 )
+            except Exception as exc:
+                reason = (
+                    str(exc)
+                    if isinstance(exc, IngestionError)
+                    else "Processing failed. Please retry."
+                )
+                outcomes.append(dict(filename=filename, status="failed", reason=reason))
+                continue
+            outcomes.append(dict(filename=filename, status="ready", id=document_id))
+            emit(
+                "upload",
+                dict(
+                    index=i,
+                    filename=filename,
+                    step="ready",
+                    label="Ready",
+                    state="done",
+                    details=dict(document_id=document_id),
+                ),
+            )
         emit("final", dict(documents=outcomes))
 
     return stream_events(process)
@@ -189,13 +169,13 @@ def upload_documents(
 
 @router.get("/documents")
 def list_documents(
-    request: Request, connection: sqlite3.Connection = Depends(get_db)
+    request: Request, connection: Connection = Depends(get_db)
 ) -> dict[str, list[dict[str, object]]]:
     return {
         "documents": [
             {"id": document_id, "filename": filename, "status": "ready"}
-            for document_id, filename in _session_documents(
-                connection, request.state.session_id
+            for document_id, filename in _user_documents(
+                connection, request.state.user_id
             )
         ]
     }
@@ -205,16 +185,16 @@ def list_documents(
 def document_content(
     document_id: int,
     request: Request,
-    connection: sqlite3.Connection = Depends(get_db),
+    connection: Connection = Depends(get_db),
 ) -> dict[str, object]:
-    owned = _owned_document(connection, request.state.session_id, document_id)
+    owned = _owned_document(connection, request.state.user_id, document_id)
     if owned is None:
         raise HTTPException(404, "Document not found.")
     filename, pages = owned
     chunks = connection.execute(
         "SELECT page_number, start_offset, end_offset FROM chunks "
-        "WHERE document_id = ? ORDER BY page_number, start_offset",
-        (document_id,),
+        "WHERE document_id = %s AND user_id = %s ORDER BY page_number, start_offset",
+        (document_id, request.state.user_id),
     ).fetchall()
     pdf = PurePath(filename).suffix.lower() == ".pdf"
     return {
@@ -239,42 +219,34 @@ def document_content(
 def remove_document(
     document_id: int,
     request: Request,
-    connection: sqlite3.Connection = Depends(get_db),
-    indexes: SessionIndexStore = Depends(get_indexes),
+    connection: Connection = Depends(get_db),
 ) -> None:
-    if not delete_document(connection, document_id, request.state.session_id, indexes):
+    if not delete_document(connection, document_id, request.state.user_id):
         raise HTTPException(404, "Document not found.")
 
 
 @router.get("/history")
 def read_history(
-    request: Request, connection: sqlite3.Connection = Depends(get_db)
+    request: Request, connection: Connection = Depends(get_db)
 ) -> dict[str, list[dict[str, object]]]:
     rows = connection.execute(
-        "SELECT role, content, sources FROM messages WHERE session_id = ? ORDER BY id",
-        (request.state.session_id,),
+        "SELECT role, content, sources FROM messages WHERE user_id = %s ORDER BY id",
+        (request.state.user_id,),
     ).fetchall()
+    owned = {doc for doc, _ in _user_documents(connection, request.state.user_id)}
     messages = []
-    for role, content, raw_sources in rows:
-        sources = json.loads(raw_sources)
+    for role, content, sources in rows:
         for source in sources:
-            exists = connection.execute(
-                "SELECT 1 FROM documents WHERE id = ? AND session_id = ?",
-                (source.get("document_id"), request.state.session_id),
-            ).fetchone()
-            source["available"] = exists is not None
+            source["available"] = source.get("document_id") in owned
         messages.append({"role": role, "content": content, "sources": sources})
     return {"messages": messages}
 
 
 @router.delete("/history", status_code=204)
-def clear_history(
-    request: Request, connection: sqlite3.Connection = Depends(get_db)
-) -> None:
+def clear_history(request: Request, connection: Connection = Depends(get_db)) -> None:
     connection.execute(
-        "DELETE FROM messages WHERE session_id = ?", (request.state.session_id,)
+        "DELETE FROM messages WHERE user_id = %s", (request.state.user_id,)
     )
-    connection.commit()
 
 
 @router.post("/documents/{document_id}/summary")
@@ -282,18 +254,19 @@ def summarize_document(
     document_id: int,
     body: SummaryRequest,
     request: Request,
-    connection: sqlite3.Connection = Depends(get_db),
+    connection: Connection = Depends(get_db),
     build_model: Callable[[str], GeminiModel] = Depends(get_model_builder),
 ) -> dict[str, object]:
-    if not _allow_chat(request.state.session_id):
+    if not _allow_chat(request.state.user_id):
         raise HTTPException(429, "Request rate limit reached. Try again shortly.")
-    owned = _owned_document(connection, request.state.session_id, document_id)
+    owned = _owned_document(connection, request.state.user_id, document_id)
     if owned is None:
         raise HTTPException(404, "Document not found.")
     filename, pages = owned
     try:
         result = summarize(
             connection,
+            request.state.user_id,
             document_id,
             "\n\n".join(text for _, text in pages),
             body.kind,
@@ -313,18 +286,22 @@ def summarize_document(
 def document_sentiment(
     document_id: int,
     request: Request,
-    connection: sqlite3.Connection = Depends(get_db),
+    connection: Connection = Depends(get_db),
     build_model: Callable[[str], GeminiModel] = Depends(get_model_builder),
 ) -> dict[str, object]:
-    owned = _owned_document(connection, request.state.session_id, document_id)
+    owned = _owned_document(connection, request.state.user_id, document_id)
     if owned is None:
         raise HTTPException(404, "Document not found.")
     filename, pages = owned
-    if not _allow_chat(request.state.session_id):
+    if not _allow_chat(request.state.user_id):
         raise HTTPException(429, "Request rate limit reached. Try again shortly.")
     try:
         result, partial = analyze_sentiment(
-            connection, document_id, "\n\n".join(page for _, page in pages), build_model
+            connection,
+            request.state.user_id,
+            document_id,
+            "\n\n".join(page for _, page in pages),
+            build_model,
         )
     except ModelRateLimitError as error:
         raise HTTPException(429, str(error)) from error
@@ -343,25 +320,22 @@ def document_sentiment(
 def chat(
     body: ChatRequest,
     request: Request,
-    connection: sqlite3.Connection = Depends(get_db),
+    connection: Connection = Depends(get_db),
     embedder: FastEmbedder = Depends(get_embedder),
-    indexes: SessionIndexStore = Depends(get_indexes),
     classify_intent: Callable[[str], Intent] = Depends(get_intent_classifier),
     build_model: Callable[[str], GeminiModel] = Depends(get_model_builder),
 ) -> StreamingResponse:
-    session_id = request.state.session_id
+    user_id = request.state.user_id
     question = body.question.strip()
     if not question:
         raise HTTPException(422, "Question cannot be blank.")
-    if not _allow_chat(session_id):
+    if not _allow_chat(user_id):
         raise HTTPException(429, "Chat rate limit reached. Try again shortly.")
 
     def process(emit: Callable) -> None:
         try:
-            service = AnswerService(
-                connection, embedder, indexes, classify_intent, build_model
-            )
-            for event in service.stream(session_id, question):
+            service = AnswerService(connection, embedder, classify_intent, build_model)
+            for event in service.stream(user_id, question):
                 if event.event == "final":
                     emit(
                         "final",
@@ -383,3 +357,14 @@ def chat(
             )
 
     return stream_events(process)
+
+
+@router.delete("/workspace", status_code=204)
+def clear_workspace(request: Request, connection: Connection = Depends(get_db)) -> None:
+    with connection.transaction():
+        connection.execute(
+            "DELETE FROM documents WHERE user_id=%s", (request.state.user_id,)
+        )
+        connection.execute(
+            "DELETE FROM messages WHERE user_id=%s", (request.state.user_id,)
+        )
