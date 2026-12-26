@@ -1,104 +1,294 @@
-const fileInput = document.querySelector("#file-input");
-const documentList = document.querySelector("#document-list");
-const messages = document.querySelector("#messages");
-const chatForm = document.querySelector("#chat-form");
-const questionInput = document.querySelector("#question-input");
-const sendButton = chatForm.querySelector("button[type=submit]");
-const chatState = document.querySelector("#chat-state");
-const appStatus = document.querySelector("#app-status");
-const themeToggle = document.querySelector("#theme-toggle");
+import { createLiveOrb, dots } from "./orbs.js";
 
-let documents = [];
-let pendingUploads = [];
-let sending = false;
+const $ = (selector) => document.querySelector(selector);
+const fileInput = $("#file-input"),
+  messages = $("#messages"),
+  question = $("#question");
+const menu = $("#menu"),
+  send = $("#send"),
+  progress = $("#progress"),
+  status = $("#status");
+const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+let files = [],
+  busy = false,
+  uploading = false,
+  loaded = false,
+  destroy,
+  listening = false;
+const paths = {
+  plus: "M5 12h14M12 5v14",
+  mic: "M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3",
+  send: "M12 20V4m-7 7 7-7 7 7",
+  file: "M5 2h9l5 5v15H5ZM14 2v6h5",
+  copy: "M9 9h12v12H9ZM15 6V3H3v12h3",
+  person: "M8 8a4 4 0 1 0 8 0a4 4 0 1 0-8 0M4 21a8 7 0 0 1 16 0",
+  moon: "M21 14A10 10 0 0 1 10 3a9.5 9.5 0 1 0 11 11Z",
+  sun: "M7 12a5 5 0 1 0 10 0a5 5 0 1 0-10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2",
+  check: "M4 12l5 5L20 6",
+};
+function icon(path) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg"),
+    line = document.createElementNS(ns, "path");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const [key, value] of Object.entries({
+    d: path,
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": 1.8,
+    "stroke-linejoin": "round",
+    "stroke-linecap": "round",
+  }))
+    line.setAttribute(key, value);
+  svg.append(line);
+  return svg;
+}
+for (const mark of ["M8 11h5M8 15h8M8 18h8", "", "M9 15h6M12 12v6"]) {
+  const tile = element("span");
+  tile.append(icon(paths.file + mark));
+  $("#tiles").append(tile);
+}
+$("#plus").append(icon(paths.plus));
+$("#card button").prepend(icon(paths.plus));
+$("#plus").onclick = () => {
+  const r = $("#plus").getBoundingClientRect();
+  menu.style.left = r.left + "px";
+  menu.style.bottom = innerHeight - r.top + 10 + "px";
+};
+menu.onclick = () => menu.hidePopover();
 
+function theme(value) {
+  document.body.dataset.theme = value;
+  localStorage.setItem("intelliassist-theme", value);
+  $("#theme").replaceChildren(icon(value === "dark" ? paths.sun : paths.moon));
+  destroy?.();
+  destroy = null;
+  for (const canvas of messages.querySelectorAll("canvas[data-rest]"))
+    dots(canvas, canvas.dataset.rest);
+  render();
+}
+$("#theme").onclick = () => theme(document.body.dataset.theme === "dark" ? "light" : "dark");
+function render() {
+  const manage = location.hash === "#/documents";
+  const intro = !manage && (!files.length || !messages.childElementCount);
+  $("h1").hidden = !manage;
+  $("#intro").hidden = !intro;
+  $("#ready").hidden = uploading || !files.length;
+  $("#upload").hidden = uploading || (!manage && !!files.length);
+  $("#card h2").textContent = files.length ? "Add more documents" : "No documents yet";
+  $("#files").hidden = !manage;
+  $("footer").hidden = manage;
+  messages.hidden = manage || !files.length;
+  for (const a of document.querySelectorAll("nav a")) {
+    if (a.hash === (manage ? "#/documents" : "#/chat")) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+  if (intro && !$("#orb").childElementCount) destroy = createLiveOrb($("#orb"));
+  if (!intro) {
+    destroy?.();
+    destroy = null;
+  }
+  question.disabled = !files.length || busy || uploading;
+  fileInput.disabled = busy || uploading || !loaded;
+  document
+    .querySelectorAll(".picker,.row button")
+    .forEach((b) => (b.disabled = fileInput.disabled));
+  updateSend();
+}
+window.onhashchange = () => {
+  render();
+  $("main").scrollTop = 0;
+};
+function updateSend() {
+  const typing = !!question.value.trim();
+  send.hidden = !Speech && !typing;
+  send.disabled = question.disabled || listening;
+  send.setAttribute("aria-label", typing ? "Send question" : "Dictate question");
+  send.replaceChildren(icon(typing ? paths.send : paths.mic));
+}
+question.oninput = updateSend;
+function dictate() {
+  const recognition = new Speech();
+  recognition.onresult = (e) => {
+    question.value = e.results[0][0].transcript;
+    updateSend();
+  };
+  recognition.onerror = (e) =>
+    (status.textContent = e.error.includes("allowed")
+      ? "Microphone access was denied. Allow it in browser settings or type your question."
+      : "Dictation failed. Try again or type your question.");
+  recognition.onend = () => {
+    listening = false;
+    question.placeholder = "Ask about your documents";
+    updateSend();
+    question.focus();
+  };
+  recognition.start();
+  listening = true;
+  question.placeholder = "ListeningÃ¢â‚¬Â¦";
+  updateSend();
+}
+function chain(parent, title) {
+  const box = element("details"),
+    heading = element("summary", "", title);
+  box.open = true;
+  box.append(heading);
+  parent.append(box);
+  let current;
+  return {
+    box,
+    update(data) {
+      if (current?.dataset.key !== data.step || current.className === "error") {
+        current = element("details");
+        current.dataset.key = data.step;
+        box.append(current);
+      }
+      current.className = data.state;
+      const summary = element("summary");
+      summary.append(element("span", "", data.label));
+      const info = Object.entries(data.details).map(
+        ([k, v]) => k.replaceAll("_", " ") + " Ã‚Â· " + (typeof v === "number" ? +v.toFixed(4) : v),
+      );
+      if (data.duration_ms != null && data.state !== "active") info.push(data.duration_ms + " ms");
+      current.replaceChildren(summary, element("div", "", info.join(" / ")));
+      if (data.state === "error") current.open = true;
+      if (data.step === "ready") box.open = false;
+    },
+  };
+}
+async function stream(url, body, onEvent) {
+  const response = await fetch(url, {
+    method: "POST",
+    body,
+    headers: typeof body === "string" ? { "Content-Type": "application/json" } : {},
+  });
+  if (!response.ok) throw Error((await response.json()).error.message);
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) throw Error("Connection interrupted. Refresh and try again.");
+    const blocks = (buffer + value).split("\n\n");
+    buffer = blocks.pop();
+    for (const block of blocks) {
+      const { event, data } = parseSse(block);
+      if (event === "final") return data;
+      if (event === "error") throw Error(data.message || data.text);
+      onEvent(event, data);
+    }
+  }
+}
+const failure = (e) =>
+  e instanceof TypeError ? "Connection failed. Refresh and try again." : e.message;
+async function upload(batch) {
+  if (!batch.length || fileInput.disabled) return;
+  uploading = true;
+  status.textContent = "";
+  progress.replaceChildren();
+  render();
+  const chains = [],
+    body = new FormData();
+  for (const file of batch) body.append("files", file);
+  try {
+    const result = await stream("/api/documents", body, (_, data) => {
+      chains[data.index] ??= chain(progress, data.filename);
+      chains[data.index].update(data);
+    });
+    for (const [i, file] of result.documents.entries()) {
+      if (file.status === "ready") {
+        files.push(file);
+        file.trace = chains[i].box;
+      }
+    }
+  } catch (e) {
+    status.textContent = failure(e);
+  } finally {
+    uploading = false;
+    fileInput.value = "";
+    listFiles();
+    render();
+  }
+}
+fileInput.onchange = () => upload(fileInput.files);
+document.querySelectorAll(".picker").forEach((b) => (b.onclick = () => fileInput.click()));
+const card = $("#card");
+card.ondragover = (e) => {
+  e.preventDefault();
+  card.classList.add("over");
+};
+card.ondragleave = () => card.classList.remove("over");
+card.ondrop = (e) => {
+  e.preventDefault();
+  card.ondragleave();
+  upload(e.dataTransfer.files);
+};
+function listFiles() {
+  const list = $("#files");
+  list.replaceChildren();
+  for (const file of files) {
+    const row = element("div", "row"),
+      name = element("div", "", file.filename);
+    name.append(element("small", "", "Ready"));
+    row.append(name);
+    for (const action of ["Summarize", "Tone", "Remove"]) {
+      const b = element("button", "", action);
+      b.onclick = () => act(file, action);
+      row.append(b);
+    }
+    list.append(row);
+    if (file.trace) list.append(file.trace);
+  }
+  if (files.length) {
+    const link = element("a", "", "Back to chat");
+    link.href = "#/chat";
+    list.append(link);
+  }
+}
+async function act(file, action) {
+  const url = "/api/documents/" + file.id;
+  status.textContent = "";
+  if (action === "Remove") {
+    if (!confirm("Remove " + file.filename + "?")) return;
+    try {
+      await requestJson(url, { method: "DELETE" });
+      files = files.filter((f) => f !== file);
+      for (const source of messages.querySelectorAll("[data-source]")) {
+        if (source.dataset.source === String(file.id)) source.textContent += " (removed)";
+      }
+      if (!files.length) {
+        progress.replaceChildren();
+        location.hash = "/chat";
+      }
+      listFiles();
+      render();
+    } catch (e) {
+      status.textContent = failure(e);
+    }
+    return;
+  }
+  location.hash = "/chat";
+  const summary = action === "Summarize";
+  await answer(async (content) => {
+    content.textContent = summary ? "Preparing summaryÃ¢â‚¬Â¦" : "Checking toneÃ¢â‚¬Â¦";
+    const data = await requestJson(url + (summary ? "/summary" : "/sentiment"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: summary ? "{}" : undefined,
+    });
+    return {
+      text: summary
+        ? data.summary
+        : [data.sentiment, data.tone, data.notice].filter(Boolean).join("\n"),
+      sources: [file],
+    };
+  });
+}
 function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
-}
-
-function announce(message) {
-  appStatus.textContent = message;
-}
-
-function setMobileView(view) {
-  document.body.dataset.view = view;
-  document.querySelectorAll("[data-view-button]").forEach((button) => {
-    button.setAttribute("aria-selected", String(button.dataset.viewButton === view));
-  });
-}
-
-document.querySelectorAll("[data-view-button]").forEach((button) => {
-  button.addEventListener("click", () => setMobileView(button.dataset.viewButton));
-});
-
-function setTheme(theme) {
-  document.body.dataset.theme = theme;
-  const dark = theme === "dark";
-  themeToggle.setAttribute("aria-pressed", String(dark));
-  themeToggle.textContent = dark ? "Light theme" : "Dark theme";
-  localStorage.setItem("intelliassist-theme", theme);
-}
-
-setTheme(localStorage.getItem("intelliassist-theme") || "light");
-themeToggle.addEventListener("click", () => {
-  setTheme(document.body.dataset.theme === "dark" ? "light" : "dark");
-});
-
-function updateChatState() {
-  const ready = documents.length > 0;
-  questionInput.disabled = !ready || sending;
-  sendButton.disabled = !ready || sending;
-  chatState.textContent = ready ? "Ask about your documents." : "Upload a document to begin.";
-  if (!ready && messages.childElementCount === 0) showEmptyDesk();
-  if (ready && messages.querySelector(".empty-state")) messages.replaceChildren();
-}
-
-function showEmptyDesk() {
-  const empty = element("section", "empty-state");
-  empty.append(
-    element("h3", "", "Bring a document to the desk"),
-    element("p", "", "Upload a PDF, TXT or DOCX file to ask questions and see where answers came from."),
-  );
-  messages.replaceChildren(empty);
-}
-
-function actionButton(label, action, id) {
-  const button = element("button", "document-action", label);
-  button.type = "button";
-  button.addEventListener("click", action);
-  button.dataset.documentId = String(id);
-  return button;
-}
-
-function renderDocuments() {
-  documentList.replaceChildren();
-  const rows = [
-    ...documents.map((file) => ({ ...file, displayStatus: "Ready" })),
-    ...pendingUploads,
-  ];
-  if (rows.length === 0) {
-    documentList.append(element("li", "document-empty", "No documents yet. Upload one to begin."));
-  }
-  for (const file of rows) {
-    const item = element("li", "document-item");
-    item.append(element("p", "document-name", file.filename));
-    item.append(element("p", "document-meta", file.displayStatus || file.status));
-    if (file.reason) item.append(element("p", "document-reason", file.reason));
-    if (file.status === "ready" || file.displayStatus === "Ready") {
-      const actions = element("div", "document-actions");
-      actions.append(
-        actionButton("Summarize", () => showInsight(file.id, "summary"), file.id),
-        actionButton("Tone", () => showInsight(file.id, "sentiment"), file.id),
-        actionButton("Remove", () => removeDocument(file), file.id),
-      );
-      item.append(actions);
-    }
-    documentList.append(item);
-  }
-  updateChatState();
 }
 
 async function requestJson(url, options = {}) {
@@ -108,23 +298,6 @@ async function requestJson(url, options = {}) {
     throw new Error(data.error?.message || "The request failed. Please try again.");
   }
   return data;
-}
-
-async function loadDocuments() {
-  const data = await requestJson("/api/documents");
-  documents = data.documents;
-  renderDocuments();
-  setMobileView(documents.length ? "chat" : "documents");
-}
-
-function messageShell(role, label) {
-  const article = element("article", `message message-${role}`);
-  article.append(element("p", "message-role", label));
-  const content = element("div", "message-content");
-  article.append(content);
-  messages.append(article);
-  messages.scrollTop = messages.scrollHeight;
-  return { article, content };
 }
 
 function appendInline(parent, text, sources) {
@@ -155,7 +328,10 @@ function appendInline(parent, text, sources) {
 
 function renderFormattedText(container, text, sources = []) {
   container.replaceChildren();
-  const blocks = text.trim().split(/\n\s*\n/).filter(Boolean);
+  const blocks = text
+    .trim()
+    .split(/\n\s*\n/)
+    .filter(Boolean);
   for (const block of blocks) {
     const lines = block.split("\n");
     const listLines = lines.every((line) => /^\s*(?:[-*]|\d+\.)\s+/.test(line));
@@ -185,134 +361,12 @@ function renderFormattedText(container, text, sources = []) {
       const detail = source.page_number
         ? `${source.filename}, page ${source.page_number}`
         : source.filename;
-      list.append(element("li", "", detail));
+      const item = element("li", "", detail + (source.available === false ? " (removed)" : ""));
+      item.dataset.source = source.document_id ?? source.id;
+      list.append(item);
     }
     sourceList.append(list);
     container.append(sourceList);
-  }
-}
-
-function renderHistoryMessage(message) {
-  const label = message.role === "user" ? "You" : "IntelliAssist";
-  const { content } = messageShell(message.role, label);
-  if (message.role === "assistant") {
-    renderFormattedText(content, message.content, message.sources || []);
-  } else {
-    content.textContent = message.content;
-  }
-}
-
-async function loadHistory() {
-  const data = await requestJson("/api/history");
-  messages.replaceChildren();
-  for (const message of data.messages) renderHistoryMessage(message);
-  if (!data.messages.length && !documents.length) showEmptyDesk();
-}
-
-function uploadRequest(formData, onProcessing) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/documents");
-    xhr.upload.addEventListener("load", onProcessing, { once: true });
-    xhr.addEventListener("load", () => {
-      let data = {};
-      try {
-        data = JSON.parse(xhr.responseText);
-      } catch {
-        reject(new Error("The upload response could not be read. Please try again."));
-        return;
-      }
-      if (xhr.status < 200 || xhr.status >= 300) {
-        reject(new Error(data.error?.message || "The upload failed. Please try again."));
-        return;
-      }
-      resolve(data);
-    });
-    xhr.addEventListener("error", () => {
-      reject(new Error("The upload lost its network connection. Please try again."));
-    });
-    xhr.send(formData);
-  });
-}
-
-async function uploadFiles(files) {
-  if (!files.length) return;
-  const records = files.map((file) => ({
-    filename: file.name,
-    status: "uploading",
-    displayStatus: "Uploading",
-  }));
-  pendingUploads = [...pendingUploads, ...records];
-  renderDocuments();
-  const formData = new FormData();
-  files.forEach((file) => formData.append("files", file));
-  try {
-    const result = await uploadRequest(formData, () => {
-      records.forEach((record) => {
-        record.displayStatus = "Processing";
-      });
-      renderDocuments();
-    });
-    records.forEach((record, index) => {
-      const outcome = result.documents[index];
-      if (outcome.status === "ready") {
-        documents.push(outcome);
-      } else {
-        record.status = "failed";
-        record.displayStatus = "Failed";
-        record.reason = outcome.reason;
-      }
-    });
-    pendingUploads = pendingUploads.filter((record) => !records.includes(record) || record.status === "failed");
-    renderDocuments();
-    if (documents.length) setMobileView("chat");
-  } catch (error) {
-    records.forEach((record) => {
-      record.status = "failed";
-      record.displayStatus = "Failed";
-      record.reason = error.message;
-    });
-    renderDocuments();
-    announce(error.message);
-  } finally {
-    fileInput.value = "";
-  }
-}
-
-fileInput.addEventListener("change", () => uploadFiles([...fileInput.files]));
-
-async function removeDocument(file) {
-  if (!window.confirm(`Remove ${file.filename} from your desk?`)) return;
-  try {
-    await requestJson(`/api/documents/${file.id}`, { method: "DELETE" });
-    documents = documents.filter((document) => document.id !== file.id);
-    renderDocuments();
-    await loadHistory();
-  } catch (error) {
-    announce(error.message);
-  }
-}
-
-async function showInsight(documentId, kind) {
-  const file = documents.find((document) => document.id === documentId);
-  if (!file) return;
-  const label = kind === "summary" ? "Summary" : "Tone";
-  const { content } = messageShell("assistant", `${label} · ${file.filename}`);
-  content.textContent = kind === "summary" ? "Preparing a summary…" : "Checking tone…";
-  try {
-    const data = await requestJson(`/api/documents/${documentId}/${kind}`, {
-      method: "POST",
-      headers: kind === "summary" ? { "Content-Type": "application/json" } : {},
-      body: kind === "summary" ? JSON.stringify({ kind: "short" }) : undefined,
-    });
-    const text = kind === "summary"
-      ? data.summary
-      : `Sentiment: ${data.sentiment}\nTone: ${data.tone}${data.notice ? `\n\n${data.notice}` : ""}`;
-    renderFormattedText(content, text, [{ filename: data.filename }]);
-    messages.scrollTop = messages.scrollHeight;
-  } catch (error) {
-    content.classList.add("message-error");
-    content.textContent = `${error.message} Please try again.`;
   }
 }
 
@@ -326,80 +380,116 @@ function parseSse(block) {
   return { event, data: JSON.parse(data.join("\n")) };
 }
 
-async function askQuestion(question) {
-  sending = true;
-  updateChatState();
-  messageShell("user", "You").content.textContent = question;
-  const assistant = messageShell("assistant", "IntelliAssist");
-  assistant.content.textContent = "Searching your documents…";
-  let streamedText = "";
-  try {
-    const response = await fetch("/api/chat", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question }),
-    });
-    if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      throw new Error(data.error?.message || "The question could not be sent. Please try again.");
-    }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    let finished = false;
-    while (!finished) {
-      const { value, done } = await reader.read();
-      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-      let boundary = buffer.indexOf("\n\n");
-      while (boundary !== -1) {
-        const block = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-        const message = parseSse(block);
-        if (message.event === "token") {
-          streamedText += message.data.text || "";
-          assistant.content.textContent = streamedText;
-          messages.scrollTop = messages.scrollHeight;
-        } else if (message.event === "final") {
-          renderFormattedText(assistant.content, message.data.text, message.data.sources || []);
-          finished = true;
-        } else if (message.event === "error") {
-          throw new Error(message.data.message || message.data.text || "The answer could not be completed. Please try again.");
-        }
-        boundary = buffer.indexOf("\n\n");
+function user(text) {
+  const row = element("article", "user"),
+    avatar = element("div", "person");
+  avatar.append(icon(paths.person));
+  row.append(avatar, element("div", "content", text));
+  messages.append(row);
+}
+function bottom() {
+  $("main").scrollTop = $("main").scrollHeight;
+}
+async function answer(work, history = false) {
+  const article = element("article"),
+    head = element("div", "head"),
+    canvas = element("canvas");
+  const label = element("span", "shine"),
+    content = element("div", "content");
+  head.append(canvas, label);
+  article.append(head);
+  messages.append(article);
+  const trace = chain(article, "Processing steps");
+  trace.box.hidden = true;
+  article.append(content);
+  let stop;
+  function state(name) {
+    stop?.();
+    stop = dots(canvas, name);
+    label.textContent = stop ? name[0].toUpperCase() + name.slice(1) : "";
+    if (!stop) canvas.dataset.rest = name;
+    else delete canvas.dataset.rest;
+  }
+  function receive(event, data) {
+    if (event === "step") {
+      trace.box.hidden = false;
+      trace.update(data);
+      if (data.state === "active") {
+        state(
+          {
+            keyword: "searching",
+            semantic: "searching",
+            fusion: "reading",
+            relevance: "reading",
+            overview: "reading",
+            generation: "writing",
+            citations: "reading",
+          }[data.step] || "thinking",
+        );
       }
-      if (done) break;
-    }
-    if (!finished) throw new Error("The answer stream ended early. Please try again.");
-  } catch (error) {
-    assistant.content.classList.add("message-error");
-    assistant.content.textContent = error.message.includes("try again")
-      ? error.message
-      : `${error.message} Check your connection and try again.`;
-  } finally {
-    sending = false;
-    updateChatState();
-    questionInput.focus();
+    } else if (event === "token") content.append(document.createTextNode(data.text));
+    bottom();
   }
-}
-
-chatForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const question = questionInput.value.trim();
-  if (!question || !documents.length || sending) return;
-  questionInput.value = "";
-  askQuestion(question);
-});
-
-async function startDesk() {
+  if (!history) {
+    busy = true;
+    render();
+    state("idle");
+    bottom();
+  }
   try {
-    await loadDocuments();
-    await loadHistory();
-    updateChatState();
-  } catch (error) {
-    showEmptyDesk();
-    announce(`${error.message} Refresh the page to try again.`);
+    const { text, sources } = await work(content, receive);
+    renderFormattedText(content, text, sources);
+    trace.box.open = false;
+    state("done");
+    const copy = element("button", "copy");
+    copy.setAttribute("aria-label", "Copy answer");
+    copy.append(icon(paths.copy));
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        copy.replaceChildren(icon(paths.check));
+      } catch {
+        status.textContent = "Copy failed. Select the answer and copy it manually.";
+      }
+    };
+    article.append(copy);
+  } catch (e) {
+    state("error");
+    content.classList.add("error");
+    content.textContent = failure(e);
+  } finally {
+    if (!history) {
+      busy = false;
+      render();
+      bottom();
+      question.focus();
+    }
   }
 }
-
-startDesk();
+$("form").onsubmit = (e) => {
+  e.preventDefault();
+  if (question.disabled) return;
+  status.textContent = "";
+  const text = question.value.trim();
+  if (!text) {
+    if (Speech && !listening) dictate();
+    return;
+  }
+  question.value = "";
+  user(text);
+  answer((_, receive) => stream("/api/chat", JSON.stringify({ question: text }), receive));
+};
+theme(localStorage.getItem("intelliassist-theme") || "light");
+try {
+  files = (await requestJson("/api/documents")).documents;
+  listFiles();
+  for (const m of (await requestJson("/api/history")).messages) {
+    if (m.role === "user") user(m.content);
+    else await answer(() => ({ text: m.content, sources: m.sources }), true);
+  }
+  loaded = true;
+  render();
+  bottom();
+} catch (e) {
+  status.textContent = failure(e);
+}
