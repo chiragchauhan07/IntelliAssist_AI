@@ -8,7 +8,7 @@ from app.llm.insights import (
     analyze_sentiment,
     summarize,
 )
-from app.llm.intent import MiniLMIntentClassifier
+from app.llm.intent import classify_intent
 from app.llm.service import NOT_FOUND, AnswerService, _clean_citations
 from app.retrieval.search import retrieve
 from app.storage.db import recent_messages
@@ -28,13 +28,6 @@ class FakeEmbedder:
             ],
             dtype=np.float32,
         )
-
-
-class FixedIntent:
-    def classify(self, text: str) -> str:
-        if text == "hello":
-            return "small_talk"
-        return "question"
 
 
 class FakeModel:
@@ -73,7 +66,7 @@ def setup_service(connection, model: FakeModel):
         created.append(model_name)
         return model
 
-    service = AnswerService(connection, embedder, FixedIntent().classify, build_model)
+    service = AnswerService(connection, embedder, build_model)
     return service, connection, created
 
 
@@ -281,44 +274,31 @@ def test_retrieval_returns_only_four_after_fusion(connection) -> None:
     assert [result.fused_rank for result in results] == [1, 2, 3, 4]
 
 
-def test_minilm_intent_classifier_uses_local_embedding_similarity() -> None:
-    class IntentVectors:
-        def embed(self, texts: list[str]) -> np.ndarray:
-            return np.asarray(
-                [
-                    [1.0, 0.0, 0.0]
-                    if "summar" in text.lower() or "overview" in text.lower()
-                    else [0.0, 1.0, 0.0]
-                    if text.lower().startswith(("hello", "hi,"))
-                    or text.lower() == "thanks, goodbye."
-                    else [0.0, 0.0, 1.0]
-                    for text in texts
-                ],
-                dtype=np.float32,
-            )
-
-    classifier = MiniLMIntentClassifier(IntentVectors())
-
-    assert classifier.classify("Give me a summary") == "overview"
-    assert classifier.classify("hello") == "small_talk"
-    assert classifier.classify("Where does it mention orchids?") == "question"
+def test_intent_requires_a_whole_greeting() -> None:
+    for text in (
+        "Hi",
+        "hii",
+        "hello",
+        "thanks!",
+        "thank you",
+        "Good morning",
+        "Bye",
+        "Thanks, goodbye!",
+    ):
+        assert classify_intent(text) == "small_talk"
+    for text in (
+        "Tell me all about Chirag Chauhan",
+        "Explain his projects",
+        "hi, what are his skills?",
+        "Where does it mention orchids?",
+    ):
+        assert classify_intent(text) == "question"
 
 
 def test_intent_routes_only_whole_document_requests_to_overview() -> None:
-    class IntentVectors:
-        def embed(self, texts: list[str]) -> np.ndarray:
-            return np.asarray(
-                [
-                    [1.0, 0.0, 0.0]
-                    if "summar" in text.lower() or "overview" in text.lower()
-                    else [0.0, 1.0, 0.0]
-                    for text in texts
-                ],
-                dtype=np.float32,
-            )
-
-    classifier = MiniLMIntentClassifier(IntentVectors())
     overview = (
+        "Give me a summary",
+        "what is this about?",
         "Summarize the document",
         "Summarise this PDF",
         "summarize all documents",
@@ -330,8 +310,8 @@ def test_intent_routes_only_whole_document_requests_to_overview() -> None:
         "Summarize section 2",
         "What does it say about fees?",
     )
-    assert all(classifier.classify(text) == "overview" for text in overview)
-    assert all(classifier.classify(text) == "question" for text in questions)
+    assert all(classify_intent(text) == "overview" for text in overview)
+    assert all(classify_intent(text) == "question" for text in questions)
 
 
 def test_gemini_adapter_extracts_langchain_text_blocks() -> None:

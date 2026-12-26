@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass
 from psycopg import Connection
 
 from app.llm.gemini import FALLBACK_MODEL, PRIMARY_MODEL, GeminiModel, with_fallback
-from app.llm.intent import Intent
+from app.llm.intent import Intent, classify_intent
 from app.llm.overview import answer_overview
 from app.llm.sources import public_sources
 from app.progress import step
@@ -55,18 +55,16 @@ class AnswerService:
         self,
         connection: Connection,
         embedder: Embedder,
-        classify_intent: Callable[[str], Intent],
         build_model: Callable[[str], GeminiModel],
     ) -> None:
         self.connection = connection
         self.embedder = embedder
-        self.classify_intent = classify_intent
         self.build_model = build_model
 
     def stream(self, user_id: str, question: str) -> Iterator[AnswerEvent]:
         history = recent_messages(self.connection, user_id)
         with step("intent", "Identify request") as info:
-            intent = self.classify_intent(question)
+            intent = classify_intent(question)
             info["intent"] = intent
         if intent == "overview":
             models = []

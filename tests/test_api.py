@@ -10,7 +10,6 @@ from app.api import (
     _chat_requests,
     get_db,
     get_embedder,
-    get_intent_classifier,
     get_model_builder,
 )
 from app.auth import authenticate
@@ -70,13 +69,6 @@ def api(database, connection, request):
     app.dependency_overrides[authenticate] = fake_auth
     app.dependency_overrides[get_db] = db_dependency
     app.dependency_overrides[get_embedder] = lambda: embedder
-    app.dependency_overrides[get_intent_classifier] = lambda: (
-        lambda question: (
-            "overview"
-            if "what is this document about" in question.lower()
-            else "question"
-        )
-    )
     app.dependency_overrides[get_model_builder] = lambda: lambda _: model
     with TestClient(app) as client:
         yield client, database, model, closed

@@ -21,7 +21,6 @@ from app.llm.insights import (
     analyze_sentiment,
     summarize,
 )
-from app.llm.intent import Intent, MiniLMIntentClassifier
 from app.llm.service import AnswerService
 from app.progress import select_file, step, stream_events
 from app.retrieval.embedder import FastEmbedder
@@ -47,11 +46,6 @@ class SummaryRequest(BaseModel):
 @lru_cache(maxsize=1)
 def get_embedder() -> FastEmbedder:
     return FastEmbedder()
-
-
-@lru_cache(maxsize=1)
-def get_intent_classifier() -> Callable[[str], Intent]:
-    return MiniLMIntentClassifier(get_embedder()).classify
 
 
 def get_model_builder() -> Callable[[str], GeminiModel]:
@@ -322,7 +316,6 @@ def chat(
     request: Request,
     connection: Connection = Depends(get_db),
     embedder: FastEmbedder = Depends(get_embedder),
-    classify_intent: Callable[[str], Intent] = Depends(get_intent_classifier),
     build_model: Callable[[str], GeminiModel] = Depends(get_model_builder),
 ) -> StreamingResponse:
     user_id = request.state.user_id
@@ -334,7 +327,7 @@ def chat(
 
     def process(emit: Callable) -> None:
         try:
-            service = AnswerService(connection, embedder, classify_intent, build_model)
+            service = AnswerService(connection, embedder, build_model)
             for event in service.stream(user_id, question):
                 if event.event == "final":
                     emit(
