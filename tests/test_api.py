@@ -245,7 +245,7 @@ def test_upload_returns_each_file_result_and_rejects_large_batch_first(api) -> N
         "/api/documents",
         files=[
             ("files", ("good.txt", b"Some text.", "text/plain")),
-            ("files", ("bad.csv", b"Not supported.", "text/csv")),
+            ("files", ("bad.doc", b"Not supported.", "application/msword")),
         ],
     )
     results = upload_result(mixed)["documents"]
@@ -366,7 +366,7 @@ def test_upload_limits_and_json_errors(api) -> None:
     assert too_large.status_code == 200
     assert upload_result(too_large)["documents"][0]["status"] == "failed"
     assert "10 MB" in upload_result(too_large)["documents"][0]["reason"]
-    unsupported = upload(client, "notes.csv", b"hello")
+    unsupported = upload(client, "notes.xls", b"hello")
     assert unsupported.status_code == 200
     assert upload_result(unsupported)["documents"][0]["status"] == "failed"
     assert "Unsupported" in upload_result(unsupported)["documents"][0]["reason"]
@@ -424,24 +424,29 @@ def test_concurrent_uploads_save_both_embeddings(api) -> None:
     connection.close()
 
 
-def test_saved_sources_only_show_pdf_page_numbers(connection) -> None:
+def test_saved_sources_keep_page_slide_and_sheet_numbers(connection) -> None:
     connection.cursor().executemany(
         "INSERT INTO documents (id, user_id, filename) OVERRIDING SYSTEM VALUE "
         "VALUES (%s, %s, %s)",
-        [(1, OWNER, "notes.txt"), (2, OWNER, "paper.pdf")],
+        [
+            (1, OWNER, "notes.txt"),
+            (2, OWNER, "paper.pdf"),
+            (3, OWNER, "deck.pptx"),
+            (4, OWNER, "data.xlsx"),
+        ],
     )
 
     sources = public_sources(
         connection,
         OWNER,
-        (
-            {"document_id": 1, "page_number": 1, "label": "[S1]"},
-            {"document_id": 2, "page_number": 2, "label": "[S2]"},
+        tuple(
+            {"document_id": i, "page_number": i, "label": f"[S{i}]"}
+            for i in range(1, 5)
         ),
     )
 
     assert "page_number" not in sources[0]
-    assert sources[1]["page_number"] == 2
+    assert [s["page_number"] for s in sources[1:]] == [2, 3, 4]
 
 
 def test_chat_progress_and_fallback(api, monkeypatch) -> None:
@@ -584,3 +589,21 @@ def test_conversation_ownership_and_activity(api):
     assert client.delete(url).status_code == 204
     assert client.get(url + "/messages").status_code == 404
     assert len(latest_messages(client)) == 2
+
+
+def test_zip_quota_and_ocr_events(api, monkeypatch):
+    from test_ingest import image_bytes, zipped
+
+    client, *_ = api
+    monkeypatch.setattr("pytesseract.image_to_string", lambda *a, **kw: "OCR content")
+    upload(client, "first.txt", b"First")
+    data = zipped({"a.png": image_bytes(), **{f"{i}.txt": b"Text" for i in range(4)}})
+    response = upload(client, "files.zip", data)
+    results = upload_result(response)["documents"]
+    assert [d["status"] for d in results] == ["ready"] * 4 + ["failed"]
+    assert "at most 5" in results[-1]["reason"]
+    assert [
+        d["filename"] for _, d in upload_events(response) if d.get("step") == "ocr"
+    ] == ["a.png"] * 2
+    saved = client.get(f"/api/documents/{results[0]['id']}/content").json()
+    assert saved["pages"][0]["text"] == "OCR content"

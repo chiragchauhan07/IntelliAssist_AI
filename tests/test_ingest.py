@@ -1,11 +1,17 @@
 from io import BytesIO
+from zipfile import ZipFile
 
 import numpy as np
 import pytest
 from docx import Document
+from openpyxl import Workbook
+from PIL import Image
+from pptx import Presentation
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
+from app.ingest import ocr
+from app.ingest.archive import expand
 from app.ingest.chunk import split_pages
 from app.ingest.extract import IngestionError, extract_pages
 from app.ingest.service import delete_document, ingest_document
@@ -139,7 +145,7 @@ def test_chunks_skip_whitespace_only_text_and_keep_exact_offsets() -> None:
 @pytest.mark.parametrize(
     ("filename", "content", "message"),
     [
-        ("notes.csv", b"text", "Unsupported file type"),
+        ("notes.xls", b"text", "Unsupported file type"),
         ("empty.txt", b"", "file is empty"),
         ("broken.pdf", b"not a pdf", "corrupt or cannot be read"),
         ("locked.pdf", make_encrypted_pdf(), "PDF is encrypted"),
@@ -345,3 +351,132 @@ def test_failed_deletion_rolls_back(connection):
         first,
         second,
     }
+
+
+def image_bytes(fmt="PNG", size=(500, 200), color="white"):
+    buf = BytesIO()
+    Image.new("RGB", size, color).save(buf, fmt)
+    return buf.getvalue()
+
+
+@pytest.fixture
+def reads(monkeypatch):
+    calls = []
+
+    def recognize(image, lang, timeout):
+        assert lang == "eng" and timeout == 10
+        calls.append(image.size)
+        return "Scanned evidence"
+
+    monkeypatch.setattr(ocr.pytesseract, "image_to_string", recognize)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "ext,fmt", [("jpg", "JPEG"), ("webp", "WEBP"), ("tiff", "TIFF"), ("png", "PNG")]
+)
+def test_image_formats(ext, fmt, reads):
+    assert extract_pages("image." + ext, image_bytes(fmt)) == ["Scanned evidence"]
+    assert len(reads) == 1
+
+
+def test_text_formats():
+    assert extract_pages("a.md", b"# Title\n\nBody") == ["# Title\n\nBody"]
+    assert extract_pages("a.csv", b'Name,Value\n"One, two",3') == [
+        "Name | Value\nOne, two | 3"
+    ]
+    assert extract_pages("a.html", b"<p>Visible</p><script>hidden()</script>") == [
+        "Visible"
+    ]
+
+
+def test_office_images_and_locations(reads):
+    doc = Document()
+    doc.add_paragraph("Introduction")
+    doc.add_picture(BytesIO(image_bytes()))
+    doc.add_picture(BytesIO(image_bytes(size=(20, 20))))
+    buf = BytesIO()
+    doc.save(buf)
+    assert extract_pages("a.docx", buf.getvalue()) == [
+        "Introduction\n\nScanned evidence"
+    ]
+    deck = Presentation()
+    for _ in range(2):
+        slide = deck.slides.add_slide(deck.slide_layouts[5])
+        slide.shapes.title.text = "Header"
+        slide.shapes.add_picture(BytesIO(image_bytes()), 0, 0)
+    buf = BytesIO()
+    deck.save(buf)
+    assert extract_pages("a.pptx", buf.getvalue()) == [
+        "Header\n\nScanned evidence",
+        "Header",
+    ]
+    assert len(reads) == 2
+    book = Workbook()
+    book.create_sheet().append(["Total", 0])
+    buf = BytesIO()
+    book.save(buf)
+    assert extract_pages("a.xlsx", buf.getvalue()) == ["", "Total | 0"]
+
+
+def test_scanned_and_mixed_pdf(reads):
+    from pypdf import PdfReader
+
+    writer = PdfWriter()
+    writer.append(BytesIO(image_bytes("PDF")))
+    text = "Native text remains in its original location on the second page."
+    writer.append(BytesIO(make_pdf([text])))
+    writer.pages[1].merge_page(
+        PdfReader(BytesIO(image_bytes("PDF", color="gray"))).pages[0]
+    )
+    buf = BytesIO()
+    writer.write(buf)
+    pages = extract_pages("scan.pdf", buf.getvalue())
+    assert pages == ["Scanned evidence", text + "\n\nScanned evidence"]
+    assert len(reads) == 2 and reads[1] == (500, 200)
+    for c in split_pages(pages):
+        assert pages[c.page_number - 1][c.start_offset : c.end_offset] == c.text
+    assert ocr.combine("Native text", "native TEXT\nExtra") == "Native text\n\nExtra"
+
+
+def test_ocr_limits(monkeypatch, reads):
+    monkeypatch.setattr(ocr, "MAX_PIXELS", 100)
+    with pytest.raises(IngestionError, match="megapixels"):
+        extract_pages("big.png", image_bytes())
+    monkeypatch.setattr(ocr, "MAX_READS", 0)
+    with pytest.raises(IngestionError, match="OCR limit"):
+        extract_pages("tiny.png", image_bytes(size=(5, 5)))
+    assert not reads
+    monkeypatch.setattr(ocr, "MAX_READS", 1)
+
+    def timeout(*args, **kwargs):
+        raise RuntimeError("timeout")
+
+    monkeypatch.setattr(ocr.pytesseract, "image_to_string", timeout)
+    with pytest.raises(IngestionError, match="10 seconds"):
+        extract_pages("tiny.png", image_bytes(size=(5, 5)))
+
+
+def zipped(files):
+    buf = BytesIO()
+    with ZipFile(buf, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    return buf.getvalue()
+
+
+def test_unsafe_archives(monkeypatch):
+    data = zipped(
+        {
+            "folder/a.txt": b"ok",
+            "../b.txt": b"unsafe",
+            "nested.zip": zipped({"x.txt": b"x"}),
+        }
+    )
+    good, unsafe, nested = expand("a.zip", data)
+    assert good == ("a.txt", b"ok")
+    assert "Unsafe" in unsafe[1] and "Nested" in nested[1]
+    many = zipped({str(i): b"x" for i in range(6)})
+    assert "5 files" in next(expand("many.zip", many))[1]
+    monkeypatch.setattr("app.ingest.archive.MAX_UNPACKED", 1)
+    assert "25 MB" in next(expand("big.zip", data))[1]

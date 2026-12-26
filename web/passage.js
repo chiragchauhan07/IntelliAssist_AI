@@ -5,3 +5,7 @@ export function splitPassage(text, { start_offset: start, end_offset: end, text:
   if (!passage || passage !== saved) throw Error("The saved passage no longer matches this document.");
   return [chars.slice(0, start).join(""), passage, chars.slice(end).join("")];
 }
+
+export function locationLabel(filename) {
+  return { pptx: "Slide", xlsx: "Sheet" }[filename.split(".").pop().toLowerCase()] || "Page";
+}

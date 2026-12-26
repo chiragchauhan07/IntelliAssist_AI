@@ -1,4 +1,4 @@
-import { splitPassage } from "./passage.js";
+import { locationLabel, splitPassage } from "./passage.js";
 import { api, avatar, picker, profile, updateProfile } from "./auth.js";
 import { createLiveOrb, dots } from "./orbs.js";
 
@@ -281,13 +281,14 @@ function chain(parent, title) {
   box.open = true;
   box.append(heading);
   parent.append(box);
-  let current;
+  const steps = new Map();
   return {
     box,
     update(data) {
-      if (current?.dataset.key !== data.step || current.className === "error") {
+      let current = steps.get(data.step);
+      if (!current) {
         current = element("details");
-        current.dataset.key = data.step;
+        steps.set(data.step, current);
         box.append(current);
       }
       current.className = data.state;
@@ -495,7 +496,9 @@ async function showEvidence(source, button) {
     pages.replaceChildren();
     let mark;
     for (const page of doc.pages) {
-      if (page.page_number) pages.append(element("h3", "", "Page " + page.page_number));
+      if (page.page_number) {
+        pages.append(element("h3", "", locationLabel(doc.filename) + " " + page.page_number));
+      }
       const block = element("div");
       pages.append(block);
       if (page.page_number !== source.page_number || source.start_offset == null) {
@@ -572,7 +575,7 @@ function renderFormattedText(container, text, sources = []) {
       sources.map((s) => [s.label ?? s.document_id ?? s.id, s]),
     ).values()) {
       const detail = source.page_number
-        ? `${source.filename}, page ${source.page_number}`
+        ? `${source.filename}, ${locationLabel(source.filename).toLowerCase()} ${source.page_number}`
         : source.filename;
       const item = element("li");
       const button = element("button", "", detail + (source.available === false ? " (removed)" : ""));

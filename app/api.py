@@ -12,7 +12,8 @@ from psycopg import Connection
 from pydantic import BaseModel, Field
 
 from app.config import settings
-from app.ingest.extract import IngestionError, validate_file
+from app.ingest.archive import MAX_FILE_SIZE, expand
+from app.ingest.extract import NUMBERED, IngestionError, validate_file
 from app.ingest.service import MAX_DOCUMENTS, delete_document, ingest_document
 from app.llm.gemini import GeminiModel
 from app.llm.insights import (
@@ -32,7 +33,6 @@ from app.storage.db import (
 )
 
 router = APIRouter(prefix="/api")
-MAX_FILE_SIZE = 10 * 1024 * 1024
 MAX_QUESTION_LENGTH = 4000
 CHAT_LIMIT = 20
 CHAT_WINDOW = 60
@@ -113,20 +113,25 @@ def upload_documents(
 
     def process(emit: Callable) -> None:
         outcomes = []
-        for i, file in enumerate(files):
+        entries = (
+            entry
+            for file in files
+            for entry in expand(
+                file.filename or "upload", file.file.read(MAX_FILE_SIZE + 1)
+            )
+        )
+        for i, (filename, content) in enumerate(entries):
             emit(
                 "upload",
                 dict(
                     index=i,
-                    filename=file.filename or "upload",
+                    filename=filename,
                     step="validation",
                     label="Validate file",
                     state="pending",
                     details={},
                 ),
             )
-        for i, file in enumerate(files):
-            filename = file.filename or "upload"
             select_file(i, filename)
             try:
                 with step("validation", "Validate file") as info:
@@ -134,9 +139,8 @@ def upload_documents(
                         raise IngestionError(
                             "An account can contain at most 5 documents."
                         )
-                    content = file.file.read(MAX_FILE_SIZE + 1)
-                    if len(content) > MAX_FILE_SIZE:
-                        raise IngestionError("File must be 10 MB or smaller.")
+                    if isinstance(content, str):
+                        raise IngestionError(content)
                     validate_file(filename, content)
                     info["bytes"] = len(content)
                 document_id = ingest_document(
@@ -196,13 +200,13 @@ def document_content(
         "WHERE document_id = %s AND user_id = %s ORDER BY page_number, start_offset",
         (document_id, request.state.user_id),
     ).fetchall()
-    pdf = PurePath(filename).suffix.lower() == ".pdf"
+    numbered = PurePath(filename).suffix.lower() in NUMBERED
     return {
         "id": document_id,
         "filename": filename,
         "pages": [
             {
-                **({"page_number": number} if pdf else {}),
+                **({"page_number": number} if numbered else {}),
                 "text": text,
                 "chunks": [
                     {"start_offset": start, "end_offset": end}

@@ -2,6 +2,8 @@ from pathlib import PurePath
 
 from psycopg import Connection
 
+from app.ingest.extract import NUMBERED
+
 
 def public_sources(
     connection: Connection,
@@ -17,7 +19,7 @@ def public_sources(
         if row is None:
             continue
         result = {**source, "filename": row[0]}
-        if PurePath(row[0]).suffix.lower() != ".pdf":
+        if PurePath(row[0]).suffix.lower() not in NUMBERED:
             result.pop("page_number", None)
         public.append(result)
     return tuple(public)
