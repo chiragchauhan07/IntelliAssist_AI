@@ -114,23 +114,6 @@ function spherePoint(index, count) {
   return { x: Math.cos(a) * r, y, z: Math.sin(a) * r };
 }
 
-const idle = (out, index, count, { time }) => {
-  const r = Math.sqrt((index + 0.5) / count) * 0.96;
-  const a = index * GOLDEN + time * 0.16;
-  const swell = Math.sin(r * 5.2 - time * 1.5);
-  putTurned(
-    out,
-    index,
-    Math.cos(a) * r,
-    swell * 0.1,
-    Math.sin(a) * r,
-    0,
-    -1.02,
-    0.42 + swell * 0.26,
-    0.95 + swell * 0.2,
-  );
-};
-
 const thinking = (out, index, count, { time }) => {
   const p = spherePoint(index, count);
   const lift =
@@ -304,11 +287,13 @@ function animate(canvas, draw) {
   };
 }
 
-export function createLiveOrb(host) {
+export function createLiveOrb(host, restart) {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 400;
   const gl = canvas.getContext("webgl", { premultipliedAlpha: false });
   if (!gl) return;
+  canvas.addEventListener("webglcontextlost", (event) => event.preventDefault());
+  canvas.addEventListener("webglcontextrestored", restart);
   const program = gl.createProgram();
   for (const [type, source] of [
     [gl.VERTEX_SHADER, VERT],
@@ -321,7 +306,11 @@ export function createLiveOrb(host) {
     gl.deleteShader(shader);
   }
   gl.linkProgram(program);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return;
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    gl.deleteProgram(program);
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return;
+  }
   gl.useProgram(program);
   const buffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -351,6 +340,7 @@ export function createLiveOrb(host) {
   window.addEventListener("pointermove", move);
   host.append(canvas);
   const stop = animate(canvas, (now, still) => {
+    if (gl.isContextLost()) return;
     if (now - last > 2500) {
       tx = Math.random() - 0.5;
       ty = (Math.random() - 0.5) * 0.6;
@@ -366,6 +356,7 @@ export function createLiveOrb(host) {
   });
   return () => {
     stop();
+    canvas.removeEventListener("webglcontextrestored", restart);
     canvas.remove();
     window.removeEventListener("pointermove", move);
     gl.deleteBuffer(buffer);
@@ -374,7 +365,7 @@ export function createLiveOrb(host) {
   };
 }
 
-const bodies = { idle, thinking, searching, reading, writing, error };
+const bodies = { thinking, searching, reading, writing, error };
 export function dots(canvas, state) {
   const ctx = canvas.getContext("2d");
   canvas.width = canvas.height = 84;
@@ -392,6 +383,6 @@ export function dots(canvas, state) {
       ctx.fill();
     }
   }
-  if (["idle", "error"].includes(state)) draw(0, true);
+  if (state === "error") draw(0, true);
   else return animate(canvas, draw);
 }

@@ -123,10 +123,13 @@ function theme(value) {
   document.body.dataset.theme = value;
   localStorage.setItem("intelliassist-theme", value);
   $("#theme").replaceChildren(icon(value === "dark" ? paths.sun : paths.moon));
-  destroy?.();
-  destroy = null;
   for (const canvas of messages.querySelectorAll("canvas[data-rest]"))
     dots(canvas, canvas.dataset.rest);
+  restartOrb();
+}
+function restartOrb() {
+  destroy?.();
+  destroy = null;
   render();
 }
 $("#theme").onclick = () => theme(document.body.dataset.theme === "dark" ? "light" : "dark");
@@ -148,7 +151,7 @@ function render() {
     if (a.hash === location.hash) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
-  if (intro && !$("#orb").childElementCount) destroy = createLiveOrb($("#orb"));
+  if (intro && !$("#orb").childElementCount) destroy = createLiveOrb($("#orb"), restartOrb);
   if (!intro) {
     destroy?.();
     destroy = null;
@@ -503,7 +506,7 @@ async function answer(work, history = false) {
   if (!history) {
     busy = true;
     render();
-    state("idle");
+    state("thinking");
     bottom();
   }
   try {
