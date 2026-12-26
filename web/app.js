@@ -1,4 +1,4 @@
-import {api} from "./auth.js";
+import { api, avatar, picker, profile, updateProfile } from "./auth.js";
 import { createLiveOrb, dots } from "./orbs.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -22,7 +22,6 @@ const paths = {
   send: "M12 20V4m-7 7 7-7 7 7",
   file: "M5 2h9l5 5v15H5ZM14 2v6h5",
   copy: "M9 9h12v12H9ZM15 6V3H3v12h3",
-  person: "M8 8a4 4 0 1 0 8 0a4 4 0 1 0-8 0M4 21a8 7 0 0 1 16 0",
   moon: "M21 14A10 10 0 0 1 10 3a9.5 9.5 0 1 0 11 11Z",
   sun: "M7 12a5 5 0 1 0 10 0a5 5 0 1 0-10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2",
   check: "M4 12l5 5L20 6",
@@ -59,6 +58,67 @@ $("#plus").onclick = () => {
 };
 menu.onclick = () => menu.hidePopover();
 
+const sidebar = $("#sidebar"),
+  phone = matchMedia("(max-width:800px)");
+function layout() {
+  sidebar.toggleAttribute("popover", phone.matches);
+}
+layout();
+phone.onchange = layout;
+$("#drawer").popoverTargetElement = sidebar;
+$("#drawer").append(icon("M3 6h18M3 12h18M3 18h18"));
+sidebar.ontoggle = () =>
+  $("#drawer").setAttribute("aria-expanded", sidebar.matches(":popover-open"));
+sidebar.onclick = () => {
+  if (phone.matches) sidebar.hidePopover();
+};
+const navIcons = [
+  "M4 4h16v13H9l-5 4Z",
+  "M4 5h7l2 2h8v12H4Z",
+  "M4 7h4m4 0h8M4 17h9m4 0h3M8 5h4v4H8ZM13 15h4v4h-4Z",
+];
+document.querySelectorAll("nav a").forEach((a, i) => a.prepend(icon(navIcons[i])));
+const settings = $("#settings"),
+  notice = $("#settings output");
+picker($("#settings fieldset"), profile().avatar_id);
+function identity() {
+  $("#identity span").textContent = settings.elements.display.value = profile().name;
+  document.querySelectorAll(".person").forEach((img) => (img.src = avatar(profile().avatar_id)));
+}
+identity();
+settings.onsubmit = async (e) => {
+  e.preventDefault();
+  const name = settings.elements.display.value.trim();
+  if (!name) {
+    notice.textContent = "Enter your name.";
+    return;
+  }
+  try {
+    await updateProfile({ name, avatar_id: Number(settings.elements.avatar.value) });
+    identity();
+    notice.textContent = "Changes saved.";
+  } catch {
+    notice.textContent = "Could not save changes. Please try again.";
+  }
+};
+const dialog = $("dialog");
+for (const button of settings.querySelectorAll("[data-clear]")) {
+  button.onclick = () => {
+    $("#confirm-title").textContent = button.textContent + "?";
+    dialog.returnValue = "";
+    dialog.onclose = async () => {
+      if (dialog.returnValue !== "confirm") return;
+      try {
+        await requestJson("/api/" + button.dataset.clear, { method: "DELETE" });
+        location.reload();
+      } catch (e) {
+        notice.textContent = failure(e);
+      }
+    };
+    dialog.showModal();
+  };
+}
+
 function theme(value) {
   document.body.dataset.theme = value;
   localStorage.setItem("intelliassist-theme", value);
@@ -72,17 +132,20 @@ function theme(value) {
 $("#theme").onclick = () => theme(document.body.dataset.theme === "dark" ? "light" : "dark");
 function render() {
   const manage = location.hash === "#/documents";
-  const intro = !manage && (!files.length || !messages.childElementCount);
+  const chat = !manage && location.hash !== "#/settings";
+  settings.hidden = chat || manage;
+  progress.hidden = !manage;
+  const intro = chat && !messages.childElementCount;
   $("h1").hidden = !manage;
   $("#intro").hidden = !intro;
   $("#ready").hidden = uploading || !files.length;
-  $("#upload").hidden = uploading || (!manage && !!files.length);
+  $("#upload").hidden = uploading || (!manage && (!chat || !!files.length));
   $("#card h2").textContent = files.length ? "Add more documents" : "No documents yet";
   $("#files").hidden = !manage;
-  $("footer").hidden = manage;
-  messages.hidden = manage || !files.length;
+  $("footer").hidden = !chat;
+  messages.hidden = !chat;
   for (const a of document.querySelectorAll("nav a")) {
-    if (a.hash === (manage ? "#/documents" : "#/chat")) a.setAttribute("aria-current", "page");
+    if (a.hash === location.hash) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
   if (intro && !$("#orb").childElementCount) destroy = createLiveOrb($("#orb"));
@@ -93,13 +156,14 @@ function render() {
   question.disabled = !files.length || busy || uploading;
   fileInput.disabled = busy || uploading || !loaded;
   document
-    .querySelectorAll(".picker,.row button")
+    .querySelectorAll(".picker,.row button,[data-clear]")
     .forEach((b) => (b.disabled = fileInput.disabled));
   updateSend();
 }
 window.onhashchange = () => {
   render();
   $("main").scrollTop = 0;
+  if (location.hash === "#/chat") bottom();
 };
 function updateSend() {
   const typing = !!question.value.trim();
@@ -127,7 +191,7 @@ function dictate() {
   };
   recognition.start();
   listening = true;
-  question.placeholder = "ListeningÃ¢â‚¬Â¦";
+  question.placeholder = "Listening...";
   updateSend();
 }
 function chain(parent, title) {
@@ -149,7 +213,7 @@ function chain(parent, title) {
       const summary = element("summary");
       summary.append(element("span", "", data.label));
       const info = Object.entries(data.details).map(
-        ([k, v]) => k.replaceAll("_", " ") + " Ã‚Â· " + (typeof v === "number" ? +v.toFixed(4) : v),
+        ([k, v]) => k.replaceAll("_", " ") + " / " + (typeof v === "number" ? +v.toFixed(4) : v),
       );
       if (data.duration_ms != null && data.state !== "active") info.push(data.duration_ms + " ms");
       current.replaceChildren(summary, element("div", "", info.join(" / ")));
@@ -184,6 +248,7 @@ const failure = (e) =>
   e instanceof TypeError ? "Connection failed. Refresh and try again." : e.message;
 async function upload(batch) {
   if (!batch.length || fileInput.disabled) return;
+  location.hash = "/documents";
   uploading = true;
   status.textContent = "";
   progress.replaceChildren();
@@ -212,16 +277,22 @@ async function upload(batch) {
   }
 }
 fileInput.onchange = () => upload(fileInput.files);
-document.querySelectorAll(".picker").forEach((b) => (b.onclick = () => fileInput.click()));
+document.querySelectorAll(".picker").forEach(
+  (b) =>
+    (b.onclick = () => {
+      location.hash = "/documents";
+      fileInput.click();
+    }),
+);
 const card = $("#card");
-card.ondragover = (e) => {
+document.ondragover = (e) => {
   e.preventDefault();
   card.classList.add("over");
 };
-card.ondragleave = () => card.classList.remove("over");
-card.ondrop = (e) => {
+document.ondragleave = () => card.classList.remove("over");
+document.ondrop = (e) => {
   e.preventDefault();
-  card.ondragleave();
+  document.ondragleave();
   upload(e.dataTransfer.files);
 };
 function listFiles() {
@@ -241,7 +312,7 @@ function listFiles() {
     if (file.trace) list.append(file.trace);
   }
   if (files.length) {
-    const link = element("a", "", "Back to chat");
+    const link = element("a", "", "Start asking");
     link.href = "#/chat";
     list.append(link);
   }
@@ -271,7 +342,7 @@ async function act(file, action) {
   location.hash = "/chat";
   const summary = action === "Summarize";
   await answer(async (content) => {
-    content.textContent = summary ? "Preparing summaryÃ¢â‚¬Â¦" : "Checking toneÃ¢â‚¬Â¦";
+    content.textContent = summary ? "Preparing summary..." : "Checking tone...";
     const data = await requestJson(url + (summary ? "/summary" : "/sentiment"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -330,39 +401,36 @@ function appendInline(parent, text, sources) {
 function renderFormattedText(container, text, sources = []) {
   container.replaceChildren();
   const blocks = text
+    .replace(/(\[S\d+\])(?:[ \t]*\1)+/g, "$1")
     .trim()
     .split(/\n\s*\n/)
     .filter(Boolean);
   for (const block of blocks) {
-    const lines = block.split("\n");
-    const listLines = lines.every((line) => /^\s*(?:[-*]|\d+\.)\s+/.test(line));
-    if (listLines) {
-      const ordered = /^\s*\d+\./.test(lines[0]);
-      const list = element(ordered ? "ol" : "ul");
-      for (const line of lines) {
-        const item = element("li");
-        appendInline(item, line.replace(/^\s*(?:[-*]|\d+\.)\s+/, ""), sources);
-        list.append(item);
-      }
-      container.append(list);
-      continue;
+    let group;
+    for (const line of block.split("\n")) {
+      const bullet = line.match(/^\s*(?:[-*]|(\d+)\.)\s+/);
+      const tag = bullet ? (bullet[1] ? "ol" : "ul") : "p";
+      if (group?.localName !== tag) {
+        group = element(tag);
+        container.append(group);
+      } else if (!bullet) group.append(element("br"));
+      const node = bullet ? element("li") : group;
+      if (bullet) group.append(node);
+      appendInline(node, line.slice(bullet?.[0].length || 0), sources);
     }
-    const paragraph = element("p");
-    lines.forEach((line, index) => {
-      if (index) paragraph.append(document.createElement("br"));
-      appendInline(paragraph, line, sources);
-    });
-    container.append(paragraph);
   }
   if (sources.length) {
     const sourceList = element("div", "source-list");
     sourceList.append(element("p", "", "Sources"));
-    const list = element("ul");
-    for (const source of sources) {
+    const list = element("ol");
+    for (const source of new Map(
+      sources.map((s) => [s.label ?? s.document_id ?? s.id, s]),
+    ).values()) {
       const detail = source.page_number
         ? `${source.filename}, page ${source.page_number}`
         : source.filename;
       const item = element("li", "", detail + (source.available === false ? " (removed)" : ""));
+      if (source.label) item.value = Number(source.label.slice(2, -1));
       item.dataset.source = source.document_id ?? source.id;
       list.append(item);
     }
@@ -383,9 +451,10 @@ function parseSse(block) {
 
 function user(text) {
   const row = element("article", "user"),
-    avatar = element("div", "person");
-  avatar.append(icon(paths.person));
-  row.append(avatar, element("div", "content", text));
+    picture = element("img", "person");
+  picture.alt = "";
+  picture.src = avatar(profile().avatar_id);
+  row.append(picture, element("div", "content", text));
   messages.append(row);
 }
 function bottom() {
@@ -441,7 +510,8 @@ async function answer(work, history = false) {
     const { text, sources } = await work(content, receive);
     renderFormattedText(content, text, sources);
     trace.box.open = false;
-    state("done");
+    stop?.();
+    head.replaceChildren(element("div", "face"));
     const copy = element("button", "copy");
     copy.setAttribute("aria-label", "Copy answer");
     copy.append(icon(paths.copy));
@@ -480,11 +550,15 @@ $("footer form").onsubmit = (e) => {
   user(text);
   answer((_, receive) => stream("/api/chat", JSON.stringify({ question: text }), receive));
 };
-theme(localStorage.getItem("intelliassist-theme") || "light");
+theme(document.body.dataset.theme);
 try {
-  files = (await requestJson("/api/documents")).documents;
+  const [docs, history] = await Promise.all([
+    requestJson("/api/documents"),
+    requestJson("/api/history"),
+  ]);
+  files = docs.documents;
   listFiles();
-  for (const m of (await requestJson("/api/history")).messages) {
+  for (const m of history.messages) {
     if (m.role === "user") user(m.content);
     else await answer(() => ({ text: m.content, sources: m.sources }), true);
   }

@@ -19,9 +19,13 @@
       <h2>IntelliAssist</h2>
       <form id="auth">
         <h2 id="auth-title">Log in</h2>
-        <label id="name-label" hidden>Name<input name="display" maxlength="64" autocomplete="name"></label>
-        <label>Email<input name="email" type="email" required autocomplete="email"></label>
-        <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
+        <label id="name-label" hidden
+          >Name<input name="display" maxlength="64" autocomplete="name"
+        /></label>
+        <label>Email<input name="email" type="email" required autocomplete="email" /></label>
+        <label
+          >Password<input name="password" type="password" required autocomplete="current-password"
+        /></label>
         <fieldset id="avatars" hidden><legend>Choose an avatar</legend></fieldset>
         <p id="auth-error" role="alert"></p>
         <button id="submit-auth">Log in</button>
@@ -29,13 +33,45 @@
         <a id="switch" href="#/signup">Create account</a>
       </form>
     </section>
-    <header>
+    <aside id="sidebar">
       <a href="#/chat" class="brand">IntelliAssist</a>
-      <nav><a href="#/chat">Chat</a><a href="#/documents">Documents</a></nav>
-      <button id="logout">Log out</button><button id="theme" aria-label="Switch theme"></button>
+      <nav>
+        <a href="#/chat">Chat</a>
+        <a href="#/documents">Documents</a>
+        <a href="#/settings">Settings</a>
+      </nav>
+      <div id="identity"><img alt="" class="person" /><span></span></div>
+      <button id="logout">Log out</button>
+    </aside>
+    <header>
+      <button
+        id="drawer"
+        aria-label="Open menu"
+        aria-controls="sidebar"
+        aria-expanded="false"
+      ></button>
+      <button id="theme" aria-label="Switch theme"></button>
     </header>
     <input hidden multiple type="file" id="file-input" accept=".pdf,.txt,.docx" />
     <main>
+      <form id="settings" hidden>
+        <h2>Settings</h2>
+        <label>Name<input name="display" maxlength="64" autocomplete="name" required /></label>
+        <fieldset><legend>Choose an avatar</legend></fieldset>
+        <button type="submit">Save changes</button>
+        <output aria-live="polite"></output>
+        <h2>Account data</h2>
+        <button type="button" data-clear="history">Clear chat</button>
+        <button type="button" data-clear="workspace">Delete all my documents and chat</button>
+      </form>
+      <dialog aria-labelledby="confirm-title">
+        <form method="dialog">
+          <h2 id="confirm-title"></h2>
+          <p>This cannot be undone.</p>
+          <button autofocus>Cancel</button>
+          <button value="confirm">Confirm</button>
+        </form>
+      </dialog>
       <section id="intro">
         <div id="orb" aria-hidden="true"></div>
         <h2 id="ready">Your documents are ready. Ask away.</h2>
@@ -49,7 +85,10 @@
           <button class="picker">Upload document</button>
         </div>
         <small>PDF, TXT or DOCX · 10 MB each · Up to 5 documents</small>
-        <small>Text is sent to Google's Gemini. Do not upload confidential files.</small>
+        <small
+          >Extracted text is stored in your account and sent to Google's Gemini. Do not upload
+          confidential files.</small
+        >
       </section>
       <section id="progress" aria-live="polite"></section>
       <section id="files"></section>

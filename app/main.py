@@ -1,3 +1,4 @@
+import mimetypes
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
@@ -14,6 +15,7 @@ from app.ingest.extract import IngestionError
 app = FastAPI(title="IntelliAssist AI")
 app.include_router(router, dependencies=[Depends(authenticate)])
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+mimetypes.add_type("image/webp", ".webp")
 app.mount("/web", StaticFiles(directory=WEB_DIR), name="web")
 
 

@@ -24,3 +24,15 @@ def test_frontend_and_static_assets_are_served() -> None:
     assert client.get("/web/orbs.js").status_code == 200
     assert 'href="#/documents"' in page.text
     assert "innerHTML" not in script.text
+
+
+def test_account_navigation_and_avatars():
+    client = TestClient(app)
+    page = client.get("/").text
+    assert 'class="signed-out"' in page
+    for route in ("signup", "chat", "documents", "settings"):
+        assert f'href="#/{route}"' in page
+    for number in range(1, 16):
+        image = client.get(f"/web/avatars/avatar-{number:02}.webp")
+        assert image.headers["content-type"] == "image/webp"
+        assert image.content[8:12] == b"WEBP"

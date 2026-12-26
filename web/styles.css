@@ -30,7 +30,6 @@ body[data-theme="dark"] {
   --muted: #aaa;
   --error: #ff8989;
 }
-[hidden],
 :empty:is(#status, #progress, #files, .content) {
   display: none;
 }
@@ -70,7 +69,7 @@ footer form,
   align-items: center;
 }
 header {
-  justify-content: space-between;
+  justify-content: flex-end;
   padding: 16px 4%;
   gap: 10px;
 }
@@ -81,17 +80,9 @@ header {
 }
 nav {
   gap: 4px;
-  margin-left: auto;
+  flex-direction: column;
+  align-items: stretch;
 }
-nav a,
-#theme {
-  padding: 8px 15px;
-  color: var(--muted);
-  font-size: 14px;
-  border-radius: 30px;
-}
-nav a:hover,
-nav [aria-current],
 #theme:hover,
 #menu > *:hover,
 .copy:hover {
@@ -99,6 +90,7 @@ nav [aria-current],
   background: var(--soft);
 }
 #theme {
+  border-radius: 50%;
   padding: 9px;
   color: inherit;
 }
@@ -195,8 +187,9 @@ h2 {
   transition: transform 0.32s;
 }
 #tiles svg {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
 }
 #tiles span:first-child {
   margin-right: -10px;
@@ -264,8 +257,7 @@ footer form {
 footer form:focus-within {
   border-color: var(--muted);
 }
-footer form > button,
-.person {
+footer form > button {
   display: grid;
   place-items: center;
   border-radius: 50%;
@@ -339,8 +331,9 @@ article {
 }
 .person,
 article canvas {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
 }
 .head {
   gap: 10px;
@@ -377,7 +370,7 @@ article canvas {
   border-top: 1px solid var(--muted);
   padding-top: 10px;
 }
-.source-list ul {
+.source-list ol {
   padding-left: 18px;
   margin: 6px 0;
 }
@@ -430,7 +423,7 @@ details details summary:before {
   font: 12px/15px Arial;
 }
 .done summary:before {
-  content: "âœ“";
+  content: "\2713";
   color: var(--paper);
   background: var(--ink);
 }
@@ -467,9 +460,6 @@ details details summary:before {
   header {
     padding: 10px 12px;
     gap: 2px;
-  }
-  nav a {
-    padding: 7px 9px;
   }
   .brand {
     font-size: 17px;
@@ -515,21 +505,216 @@ details details summary:before {
   }
 }
 
-.signed-out > :not(#account), body:not(.signed-out) #account {display:none!important}
-#account {width:min(390px,90%);margin:auto;padding:32px 0}
-#account>h2 {font-weight:600;margin-bottom:22px}
-#auth,#settings {display:grid;gap:16px}
-#auth input:not([type=radio]),#settings input:not([type=radio]),#auth button,#settings button {
-  display:block;width:100%;border:1px solid var(--rule);border-radius:12px;padding:12px;margin-top:4px
+.signed-out > :not(#account),
+body:not(.signed-out) #account {
+  display: none !important;
 }
-#auth #submit-auth,#settings button[type=submit]{background:var(--ink);color:var(--paper)}
-#switch {text-align:center;text-decoration:underline}
-#auth-error {color:var(--error);margin:0}
-#auth-error:empty {display:none}
-fieldset {min-width:0;border:0;margin:0;padding:0;display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
-legend {padding:0 0 10px}
-fieldset label {position:relative;cursor:pointer}
-fieldset input {position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
-fieldset img {display:block;width:100%;border-radius:50%}
-fieldset input:is(:focus-visible,:checked)+img {outline:2px solid var(--ink);outline-offset:2px}
-[hidden] {display:none!important}
+#account {
+  width: min(390px, 90%);
+  margin: auto;
+  padding: 32px 0;
+}
+#account > h2 {
+  font-weight: 600;
+  margin-bottom: 22px;
+}
+#auth,
+#settings {
+  display: grid;
+  gap: 16px;
+}
+#auth input:not([type="radio"]),
+#settings input:not([type="radio"]),
+#auth button,
+#settings button {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  padding: 12px;
+  margin-top: 4px;
+}
+#auth #submit-auth,
+#settings button[type="submit"] {
+  background: var(--ink);
+  color: var(--paper);
+}
+#switch {
+  text-align: center;
+  text-decoration: underline;
+}
+#auth-error {
+  color: var(--error);
+  margin: 0;
+}
+#auth-error:empty {
+  display: none;
+}
+fieldset {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
+}
+legend {
+  padding: 0 0 10px;
+}
+fieldset label {
+  position: relative;
+  cursor: pointer;
+}
+fieldset input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  cursor: pointer;
+}
+fieldset img {
+  display: block;
+  width: 100%;
+  border-radius: 50%;
+}
+fieldset input:is(:focus-visible, :checked) + img {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+[hidden] {
+  display: none !important;
+}
+
+#auth input:focus-visible,
+#settings input:focus-visible {
+  outline: 2px solid var(--ink);
+}
+body:not(.signed-out) {
+  padding-left: 232px;
+}
+#sidebar {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: 232px;
+  background: var(--soft);
+  padding: 24px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  z-index: 2;
+}
+.brand,
+#logout {
+  padding-inline: 15px;
+  text-align: left;
+}
+nav a {
+  color: var(--muted);
+  border-radius: 10px;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 15px;
+}
+nav a:hover,
+nav [aria-current] {
+  color: var(--ink);
+  background: var(--mid);
+}
+#identity {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 12px 0;
+  border-top: 1px solid var(--rule);
+}
+#identity span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#logout {
+  color: var(--muted);
+  align-self: start;
+}
+#logout:hover {
+  text-decoration: underline;
+}
+#drawer {
+  display: none;
+}
+#settings {
+  max-width: 410px;
+  margin: auto;
+  padding: 0 10px;
+}
+#settings h2:last-of-type {
+  border-top: 1px solid var(--rule);
+  padding-top: 24px;
+}
+#settings output:empty {
+  display: none;
+}
+dialog {
+  max-width: min(410px, 90%);
+  border: 1px solid var(--rule);
+  border-radius: 18px;
+  padding: 26px;
+  background: var(--paper);
+  color: var(--ink);
+}
+dialog::backdrop {
+  background: #0006;
+}
+dialog button {
+  padding: 10px 20px;
+  border-radius: 12px;
+  background: var(--soft);
+}
+dialog button[value],
+#settings [data-clear="workspace"] {
+  color: var(--error);
+}
+.face {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--ink);
+  position: relative;
+}
+.face:before {
+  content: "";
+  position: absolute;
+  top: 12px;
+  left: 10px;
+  width: 3px;
+  height: 7px;
+  border-radius: 3px;
+  background: var(--paper);
+  box-shadow: 9px 0 var(--paper);
+}
+@media (max-width: 800px) {
+  body:not(.signed-out) {
+    padding: 0;
+  }
+  #drawer {
+    display: block;
+    margin-right: auto;
+    padding: 10px;
+  }
+  #sidebar {
+    display: none;
+  }
+  #sidebar:popover-open {
+    display: flex;
+    margin: 0;
+    border: 0;
+    color: inherit;
+    height: 100dvh;
+  }
+  #sidebar::backdrop {
+    background: #0005;
+  }
+}

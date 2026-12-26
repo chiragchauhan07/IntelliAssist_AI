@@ -245,72 +245,6 @@ const writing = (out, index, count, { time }) => {
   );
 };
 
-const TICK = [
-  [-0.42, 0.02],
-  [-0.13, 0.31],
-  [0.44, -0.3],
-];
-
-function onTick(u, off) {
-  const [a, b, c] = TICK;
-  const normal = (p, q) => {
-    const length = Math.hypot(q[0] - p[0], q[1] - p[1]);
-    return [(q[1] - p[1]) / length, -(q[0] - p[0]) / length];
-  };
-  const n1 = normal(a, b);
-  const n2 = normal(b, c);
-  // Half way between the normals, lengthened so that it reaches both moved lines.
-  const mx = n1[0] + n2[0];
-  const my = n1[1] + n2[1];
-  const reach = (2 * off) / (mx * mx + my * my);
-  const start = [a[0] + n1[0] * off, a[1] + n1[1] * off];
-  const foot = [b[0] + mx * reach, b[1] + my * reach];
-  const tip = [c[0] + n2[0] * off, c[1] + n2[1] * off];
-  const first = Math.hypot(foot[0] - start[0], foot[1] - start[1]);
-  const second = Math.hypot(tip[0] - foot[0], tip[1] - foot[1]);
-  const at = u * (first + second);
-  if (at <= first) {
-    const t = at / first;
-    return [start[0] + (foot[0] - start[0]) * t, start[1] + (foot[1] - start[1]) * t];
-  }
-  const t = (at - first) / second;
-  return [foot[0] + (tip[0] - foot[0]) * t, foot[1] + (tip[1] - foot[1]) * t];
-}
-
-const done = (out, index, count, { time }) => {
-  if (index % 4 === 0) {
-    const total = Math.ceil(count / 4);
-    const order = index / 4;
-    // Few enough to a row that they stay dots: more of them make it thicker, not denser.
-    const rows = Math.max(1, Math.min(4, Math.round(total / 18)));
-    const perRow = Math.floor(total / rows);
-    const row = Math.min(rows - 1, Math.floor(order / Math.max(1, perRow)));
-    const inRow = row === rows - 1 ? total - perRow * (rows - 1) : perRow;
-    const u = (order - row * perRow) / Math.max(1, inRow - 1);
-    const [x, y] = onTick(Math.min(1, u), (row - (rows - 1) / 2) * 0.078);
-    const reached = smooth((time - 0.35 - u * 0.4) / 0.2);
-    // Flat to the reader, so nothing about it is foreshortened.
-    put(
-      out,
-      index,
-      x * (1 - 0.06),
-      y * (1 - 0.06),
-      0.4,
-      0.3 + reached * 0.7,
-      1.05 + (1 - reached) * 0.25,
-    );
-    return;
-  }
-  const order = index - Math.ceil(index / 4);
-  const total = Math.max(1, count - Math.ceil(count / 4));
-  // Three rings, the dots of each set in the gaps of the last, the outer one turning against the others.
-  const ring = order % 3;
-  const a = (order / total) * TAU - Math.PI / 2 + time * (ring === 2 ? -0.1 : 0.12);
-  const pulse = Math.max(0, 1 - Math.abs(time - 0.8) / 0.35) * 0.06;
-  const r = 0.76 + ring * 0.095 + pulse * (ring + 1) * 0.5;
-  put(out, index, Math.cos(a) * r, Math.sin(a) * r, 0, [0.5, 0.32, 0.18][ring], 0.82);
-};
-
 const error = (out, index, count, { time }) => {
   const shake = Math.sin(time * 26) * 0.09 * Math.exp(-time * 3.2);
   if (index % 4 === 0) {
@@ -440,7 +374,7 @@ export function createLiveOrb(host) {
   };
 }
 
-const bodies = { idle, thinking, searching, reading, writing, done, error };
+const bodies = { idle, thinking, searching, reading, writing, error };
 export function dots(canvas, state) {
   const ctx = canvas.getContext("2d");
   canvas.width = canvas.height = 84;
@@ -458,6 +392,6 @@ export function dots(canvas, state) {
       ctx.fill();
     }
   }
-  if (["done", "idle", "error"].includes(state)) draw(0, true);
+  if (["idle", "error"].includes(state)) draw(0, true);
   else return animate(canvas, draw);
 }
