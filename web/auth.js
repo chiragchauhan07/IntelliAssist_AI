@@ -101,8 +101,8 @@ async function enter(user) {
     return;
   }
   window.onhashchange = null;
-  if (!["#/documents", "#/settings", "#/chat"].includes(location.hash))
-    history.replaceState(null, "", "#/chat");
+  if (!/^#\/(documents|settings|chat(\/.*)?)$/.test(location.hash))
+    history.replaceState(null, "", "#/");
   form.reset();
   document.body.classList.remove("signed-out");
   $("#logout").onclick = () => logout();

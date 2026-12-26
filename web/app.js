@@ -10,9 +10,10 @@ const menu = $("#menu"),
   progress = $("#progress"),
   status = $("#status");
 const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
-let conversationId,
+const pending = new Set();
+let current = {},
+  chats = [],
   files = [],
-  busy = false,
   uploading = false,
   loaded = false,
   destroy,
@@ -70,11 +71,11 @@ $("#drawer").popoverTargetElement = sidebar;
 $("#drawer").append(icon("M3 6h18M3 12h18M3 18h18"));
 sidebar.ontoggle = () =>
   $("#drawer").setAttribute("aria-expanded", sidebar.matches(":popover-open"));
-sidebar.onclick = () => {
-  if (phone.matches) sidebar.hidePopover();
+sidebar.onclick = (event) => {
+  if (phone.matches && event.target.closest("a,button")) sidebar.hidePopover();
 };
 const navIcons = [
-  "M4 4h16v13H9l-5 4Z",
+  paths.plus,
   "M4 5h7l2 2h8v12H4Z",
   "M4 7h4m4 0h8M4 17h9m4 0h3M8 5h4v4H8ZM13 15h4v4h-4Z",
 ];
@@ -103,21 +104,82 @@ settings.onsubmit = async (e) => {
   }
 };
 const dialog = $("dialog");
-for (const button of settings.querySelectorAll("[data-clear]")) {
-  button.onclick = () => {
-    $("#confirm-title").textContent = button.textContent + "?";
-    dialog.returnValue = "";
-    dialog.onclose = async () => {
-      if (dialog.returnValue !== "confirm") return;
-      try {
-        await requestJson("/api/" + button.dataset.clear, { method: "DELETE" });
-        location.reload();
-      } catch (e) {
-        notice.textContent = failure(e);
-      }
-    };
-    dialog.showModal();
+function confirmDelete(title, path, done) {
+  $("#confirm-title").textContent = title + "?";
+  dialog.returnValue = "";
+  dialog.onclose = async () => {
+    if (dialog.returnValue !== "confirm") return;
+    try {
+      await requestJson("/api/" + path, { method: "DELETE" });
+      done();
+    } catch (e) {
+      status.textContent = failure(e);
+    }
   };
+  dialog.showModal();
+}
+for (const button of settings.querySelectorAll("[data-clear]")) {
+  button.onclick = () =>
+    confirmDelete(button.textContent, button.dataset.clear, () => location.reload());
+}
+
+const chatPath = (id) => (id ? "#/chat/" + id : "#/chat");
+function listChats() {
+  const list = $("#chat-list");
+  const active = new Set([...pending].map((chat) => chat.id));
+  list.replaceChildren();
+  for (const { id, title } of chats) {
+    const row = element("div"),
+      link = element("a", "", title),
+      remove = element("button");
+    link.href = chatPath(id);
+    link.title = title;
+    if (id === current.id) link.setAttribute("aria-current", "page");
+    remove.setAttribute("aria-label", "Delete " + title);
+    remove.append(icon("M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"));
+    remove.disabled = active.has(id);
+    remove.onclick = () =>
+      confirmDelete('Delete "' + title + '"', "conversations/" + id, () => {
+        chats = chats.filter((chat) => chat.id !== id);
+        if (current.id === id) {
+          history.replaceState(null, "", "#/chat");
+          openChat();
+        } else listChats();
+      });
+    row.append(link, remove);
+    list.append(row);
+  }
+}
+
+async function openChat(id) {
+  if (pending.has(current)) current.nodes = [...messages.children];
+  const view = (id && [...pending].find((chat) => chat.id === id)) || { id };
+  current = view;
+  messages.replaceChildren(...(view.nodes || []));
+  question.value = status.textContent = "";
+  view.loading = !!id && !view.nodes;
+  listChats();
+  render();
+  if (!view.loading) return bottom();
+  try {
+    const data = await requestJson("/api/conversations/" + id + "/messages");
+    if (view !== current) return;
+    for (const m of data.messages) {
+      if (m.role === "user") user(m.content);
+      else answer(() => ({ text: m.content, sources: m.sources }), true);
+    }
+    view.loading = false;
+    render();
+    bottom();
+  } catch (e) {
+    if (view !== current) return;
+    if (e.status === 404) {
+      chats = chats.filter((chat) => chat.id !== id);
+      history.replaceState(null, "", "#/chat");
+      return openChat();
+    }
+    status.textContent = failure(e);
+  }
 }
 
 function theme(value) {
@@ -139,7 +201,7 @@ function render() {
   const chat = !manage && location.hash !== "#/settings";
   settings.hidden = chat || manage;
   progress.hidden = !manage;
-  const intro = chat && !messages.childElementCount;
+  const intro = chat && !current.loading && !messages.childElementCount;
   $("h1").hidden = !manage;
   $("#intro").hidden = !intro;
   $("#ready").hidden = uploading || !files.length;
@@ -157,18 +219,30 @@ function render() {
     destroy?.();
     destroy = null;
   }
-  question.disabled = !loaded || busy || uploading;
-  fileInput.disabled = busy || uploading || !loaded;
+  question.disabled = !loaded || current.loading || pending.has(current) || uploading;
+  fileInput.disabled = !!pending.size || uploading || !loaded || current.loading;
   document
     .querySelectorAll(".picker,.row button,[data-clear]")
     .forEach((b) => (b.disabled = fileInput.disabled));
   updateSend();
 }
-window.onhashchange = () => {
-  render();
-  $("main").scrollTop = 0;
-  if (location.hash === "#/chat") bottom();
+function navigate() {
+  if (location.hash === "#/documents" || location.hash === "#/settings") {
+    render();
+    $("main").scrollTop = 0;
+    return;
+  }
+  const id = chats.find((chat) => chatPath(chat.id) === location.hash)?.id;
+  if (!id) history.replaceState(null, "", "#/chat");
+  if (id && current.id === id && !current.loading) {
+    render();
+    bottom();
+  } else openChat(id);
+}
+$("#new-chat").onclick = () => {
+  if (location.hash === "#/chat") openChat();
 };
+
 function updateSend() {
   const typing = !!question.value.trim();
   send.hidden = !Speech && !typing;
@@ -343,7 +417,7 @@ async function act(file, action) {
     }
     return;
   }
-  location.hash = "/chat";
+  history.pushState(null, "", chatPath(current.id));
   const summary = action === "Summarize";
   await answer(async (content) => {
     content.textContent = summary ? "Preparing summary..." : "Checking tone...";
@@ -371,7 +445,9 @@ async function requestJson(url, options = {}) {
   const response = await api(url, { credentials: "same-origin", ...options });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data.error?.message || "The request failed. Please try again.");
+    throw Object.assign(new Error(data.error?.message || "The request failed. Please try again."), {
+      status: response.status,
+    });
   }
   return data;
 }
@@ -465,6 +541,7 @@ function bottom() {
   $("main").scrollTop = $("main").scrollHeight;
 }
 async function answer(work, history = false) {
+  const view = current;
   const article = element("article"),
     head = element("div", "head"),
     canvas = element("canvas");
@@ -502,16 +579,18 @@ async function answer(work, history = false) {
         );
       }
     } else if (event === "token") content.append(document.createTextNode(data.text));
-    bottom();
+    if (article.isConnected && !messages.hidden) bottom();
   }
   if (!history) {
-    busy = true;
+    pending.add(view);
+    listChats();
     render();
     state("thinking");
     bottom();
   }
   try {
-    const { text, sources } = await work(content, receive);
+    const result = work(content, receive);
+    const { text, sources } = history ? result : await result;
     renderFormattedText(content, text, sources);
     trace.box.open = false;
     stop?.();
@@ -534,10 +613,13 @@ async function answer(work, history = false) {
     content.textContent = failure(e);
   } finally {
     if (!history) {
-      busy = false;
+      pending.delete(view);
+      listChats();
       render();
-      bottom();
-      question.focus();
+      if (view === current && !messages.hidden) {
+        bottom();
+        question.focus();
+      }
     }
   }
 }
@@ -564,31 +646,35 @@ $("footer form").onsubmit = (e) => {
     question.focus();
     return;
   }
+  const view = current;
   answer(async (_, receive) => {
-    const body = JSON.stringify({ question: text, conversation_id: conversationId });
+    const body = JSON.stringify({ question: text, conversation_id: view.id });
     const result = await stream("/api/chat", body, receive);
-    conversationId = result.conversation_id;
+    view.id = result.conversation_id;
+    const saved = chats.find((chat) => chat.id === view.id) || {
+      id: view.id,
+      title: [...text].slice(0, 80).join(""),
+    };
+    chats = [saved, ...chats.filter((chat) => chat !== saved)];
+    if (current === view && location.hash === "#/chat")
+      history.replaceState(null, "", chatPath(view.id));
     return result;
   });
 };
 theme(document.body.dataset.theme);
 try {
-  const [docs, chats] = await Promise.all([
+  const [docs, saved] = await Promise.all([
     requestJson("/api/documents"),
     requestJson("/api/conversations"),
   ]);
   files = docs.documents;
+  chats = saved.conversations;
   listFiles();
-  conversationId = chats.conversations[0]?.id;
-  const messagesUrl = "/api/conversations/" + conversationId + "/messages";
-  const history = conversationId ? (await requestJson(messagesUrl)).messages : [];
-  for (const m of history) {
-    if (m.role === "user") user(m.content);
-    else await answer(() => ({ text: m.content, sources: m.sources }), true);
-  }
+  listChats();
   loaded = true;
-  render();
-  bottom();
+  if (location.hash === "#/") history.replaceState(null, "", chatPath(chats[0]?.id));
+  window.onhashchange = navigate;
+  navigate();
 } catch (e) {
   status.textContent = failure(e);
 }

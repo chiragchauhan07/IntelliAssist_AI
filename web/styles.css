@@ -622,6 +622,58 @@ nav [aria-current] {
   color: var(--ink);
   background: var(--mid);
 }
+#new-chat {
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: 500;
+  margin-bottom: 8px;
+}
+#chats {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 1px solid var(--rule);
+}
+#chats h2 {
+  font-size: 15px;
+  padding: 16px 12px 8px;
+}
+#chat-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+}
+#chat-list div {
+  display: flex;
+  align-items: center;
+  border-radius: 10px;
+}
+#chat-list div:hover,
+#chat-list div:has([aria-current]) {
+  background: var(--mid);
+}
+#chat-list a {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 11px 8px;
+  font-size: 14px;
+}
+#chat-list [aria-current] {
+  font-weight: 600;
+}
+#chat-list button {
+  padding: 10px;
+  color: var(--muted);
+}
+#chat-list button:hover {
+  color: var(--error);
+}
+#chat-list svg {
+  width: 16px;
+  height: 16px;
+}
 #identity {
   margin-top: auto;
   display: flex;

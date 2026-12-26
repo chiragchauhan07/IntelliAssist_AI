@@ -32,6 +32,9 @@ def test_account_navigation_and_avatars():
     assert 'class="signed-out"' in page
     for route in ("signup", "chat", "documents", "settings"):
         assert f'href="#/{route}"' in page
+    assert 'id="new-chat" href="#/chat"' in page
+    assert 'id="chat-list"' in page
+    assert "Delete all chats" in page
     for number in range(1, 16):
         image = client.get(f"/web/avatars/avatar-{number:02}.webp")
         assert image.headers["content-type"] == "image/webp"
