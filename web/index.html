@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>IntelliAssist reading desk</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Source+Serif+4:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/web/styles.css">
+    <script type="module" src="/web/app.js"></script>
+  </head>
+  <body data-theme="light" data-view="documents">
+    <div class="app-shell">
+      <nav class="mobile-tabs" aria-label="Workspace sections">
+        <button class="tab-button" type="button" data-view-button="documents" aria-selected="true">Documents</button>
+        <button class="tab-button" type="button" data-view-button="chat" aria-selected="false">Chat</button>
+      </nav>
+      <div class="desk">
+        <aside class="document-panel" id="documents-panel" aria-labelledby="desk-title">
+          <header class="panel-heading">
+            <div>
+              <p class="wordmark">IntelliAssist</p>
+              <h1 id="desk-title">Your reading desk</h1>
+            </div>
+            <button class="theme-button" id="theme-toggle" type="button" aria-pressed="false">Dark theme</button>
+          </header>
+          <section class="upload-section" aria-labelledby="documents-title">
+            <h2 id="documents-title">Documents</h2>
+            <label class="upload-area" for="file-input">
+              <span class="upload-title">Choose files to upload</span>
+              <span class="upload-detail">PDF, TXT or DOCX · up to 10 MB each</span>
+            </label>
+            <input id="file-input" class="visually-hidden" type="file" accept=".pdf,.txt,.docx,application/pdf,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple>
+            <p class="privacy-note">Files are sent to Google's Gemini. Do not upload confidential files.</p>
+          </section>
+          <ul class="document-list" id="document-list" aria-label="Your uploaded documents"></ul>
+        </aside>
+
+        <main class="chat-panel" id="chat-panel" aria-labelledby="conversation-title">
+          <header class="conversation-heading">
+            <h2 id="conversation-title">Conversation</h2>
+            <p id="chat-state">Upload a document to begin.</p>
+          </header>
+          <div class="messages" id="messages" role="log" aria-live="polite" aria-relevant="additions text"></div>
+          <form class="chat-form" id="chat-form">
+            <label class="visually-hidden" for="question-input">Your question</label>
+            <input id="question-input" name="question" type="text" maxlength="4000" placeholder="Ask about your documents" autocomplete="off" disabled>
+            <button class="send-button" type="submit" disabled>Ask</button>
+          </form>
+        </main>
+
+        <aside class="reader-space" aria-hidden="true"></aside>
+      </div>
+      <p class="app-status visually-hidden" id="app-status" role="status" aria-live="polite"></p>
+    </div>
+  </body>
+</html>

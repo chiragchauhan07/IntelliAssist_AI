@@ -1,8 +1,10 @@
 import secrets
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api import router
@@ -11,6 +13,13 @@ from app.ingest.extract import IngestionError
 
 app = FastAPI(title="IntelliAssist AI")
 app.include_router(router)
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+app.mount("/web", StaticFiles(directory=WEB_DIR), name="web")
+
+
+@app.get("/")
+def frontend() -> FileResponse:
+    return FileResponse(WEB_DIR / "index.html")
 
 
 @app.get("/api/health")
