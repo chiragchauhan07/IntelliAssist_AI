@@ -819,12 +819,8 @@ body:has(#evidence[open]) { padding-right: 38vw; }
   padding-top: 24px;
 }
 #pages mark {
-  display: block;
-  margin: 12px -12px;
-  padding: 10px 12px;
-  border-left: 3px solid var(--ink);
-  color: inherit;
-  background: var(--mid);
+  background: #FFE36E;
+  color: #111111;
   scroll-margin: 16px;
 }
 @media (max-width: 800px) {
