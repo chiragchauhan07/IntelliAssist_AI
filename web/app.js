@@ -1,3 +1,4 @@
+import { splitPassage } from "./passage.js";
 import { api, avatar, picker, profile, updateProfile } from "./auth.js";
 import { createLiveOrb, dots } from "./orbs.js";
 
@@ -103,7 +104,7 @@ settings.onsubmit = async (e) => {
     notice.textContent = "Could not save changes. Please try again.";
   }
 };
-const dialog = $("dialog");
+const dialog = $("main dialog");
 function confirmDelete(title, path, done) {
   $("#confirm-title").textContent = title + "?";
   dialog.returnValue = "";
@@ -152,6 +153,7 @@ function listChats() {
 }
 
 async function openChat(id) {
+  closeEvidence(false);
   if (pending.has(current)) current.nodes = [...messages.children];
   const view = (id && [...pending].find((chat) => chat.id === id)) || { id };
   current = view;
@@ -227,6 +229,7 @@ function render() {
   updateSend();
 }
 function navigate() {
+  closeEvidence(false);
   if (location.hash === "#/documents" || location.hash === "#/settings") {
     render();
     $("main").scrollTop = 0;
@@ -452,6 +455,67 @@ async function requestJson(url, options = {}) {
   return data;
 }
 
+const reader = $("#evidence"), pages = $("#pages");
+let trigger, reading;
+
+function closeEvidence(restore = true) {
+  reading?.abort();
+  reader.close();
+  pages.replaceChildren();
+  if (restore) trigger?.focus();
+  trigger = null;
+}
+$("#close-evidence").onclick = () => closeEvidence();
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && reader.open && !dialog.open) {
+    event.preventDefault();
+    closeEvidence();
+  }
+});
+
+async function showEvidence(source, button) {
+  closeEvidence(false);
+  const id = source.document_id ?? source.id;
+  const deleted = "This document was deleted. Upload it again to ask about it.";
+  if (source.available === false || !files.some(file => file.id === id)) {
+    status.textContent = deleted;
+    return;
+  }
+  status.textContent = "";
+  trigger = button;
+  reading = new AbortController();
+  const { signal } = reading;
+  $("#filename").textContent = source.filename;
+  pages.textContent = "Loading document...";
+  if (phone.matches) reader.showModal();
+  else reader.show();
+  try {
+    const doc = await requestJson("/api/documents/" + id + "/content", { signal });
+    if (signal.aborted || !reader.open) return;
+    pages.replaceChildren();
+    let mark;
+    for (const page of doc.pages) {
+      if (page.page_number) pages.append(element("h3", "", "Page " + page.page_number));
+      const block = element("div");
+      pages.append(block);
+      if (page.page_number !== source.page_number || source.start_offset == null) {
+        block.textContent = page.text;
+        continue;
+      }
+      const [before, passage, after] = splitPassage(page.text, source);
+      mark = element("mark", "", passage);
+      block.append(before, mark, after);
+    }
+    if (mark) mark.scrollIntoView({ block: mark.offsetHeight > pages.clientHeight ? "start" : "center" });
+    else if (source.start_offset != null) throw Error("The cited page is unavailable.");
+    else pages.scrollTop = 0;
+  } catch (error) {
+    if (signal.aborted || !reader.open) return;
+    closeEvidence();
+    status.textContent = error.status === 404 ? deleted : failure(error);
+  }
+}
+
 function appendInline(parent, text, sources) {
   const sourceMap = new Map(sources.map((source) => [source.label, source]));
   const inline = /\*\*(.+?)\*\*|\[S(\d+)\]/g;
@@ -468,6 +532,7 @@ function appendInline(parent, text, sources) {
         citation.type = "button";
         citation.setAttribute("aria-label", `Source ${match[2]} from ${source.filename}`);
         citation.title = source.filename;
+        citation.onclick = () => showEvidence(source, citation);
         parent.append(citation);
       } else {
         parent.append(document.createTextNode(label));
@@ -509,9 +574,12 @@ function renderFormattedText(container, text, sources = []) {
       const detail = source.page_number
         ? `${source.filename}, page ${source.page_number}`
         : source.filename;
-      const item = element("li", "", detail + (source.available === false ? " (removed)" : ""));
+      const item = element("li");
+      const button = element("button", "", detail + (source.available === false ? " (removed)" : ""));
+      button.onclick = () => showEvidence(source, button);
+      item.append(button);
       if (source.label) item.value = Number(source.label.slice(2, -1));
-      item.dataset.source = source.document_id ?? source.id;
+      button.dataset.source = source.document_id ?? source.id;
       list.append(item);
     }
     sourceList.append(list);

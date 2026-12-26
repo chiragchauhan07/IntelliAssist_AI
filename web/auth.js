@@ -71,6 +71,7 @@ export async function updateProfile(data) {
 export async function logout(expired = false) {
   if (leaving) return;
   leaving = true;
+  $("#evidence").close();
   document.body.hidden = true;
   if (expired) sessionStorage.setItem("expired", "1");
   try {

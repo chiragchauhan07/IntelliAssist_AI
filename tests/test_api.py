@@ -348,6 +348,11 @@ def test_history_keeps_sources_and_marks_deleted_document(api) -> None:
     before = client.get(url).json()["messages"][1]["sources"]
     assert before[0]["filename"] == "source.txt"
     assert before[0]["available"] is True
+    page = client.get(f"/api/documents/{document_id}/content").json()["pages"][0]
+    source = before[0]
+    assert source["document_id"] == document_id
+    assert page["text"][source["start_offset"]:source["end_offset"]] == source["text"]
+    assert "page_number" not in source
 
     client.delete(f"/api/documents/{document_id}")
     after = client.get(url).json()["messages"][1]["sources"]
