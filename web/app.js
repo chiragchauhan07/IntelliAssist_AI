@@ -142,7 +142,7 @@ function render() {
   $("h1").hidden = !manage;
   $("#intro").hidden = !intro;
   $("#ready").hidden = uploading || !files.length;
-  $("#upload").hidden = uploading || (!manage && (!chat || !!files.length));
+  $("#upload").hidden = uploading || (!manage && (!intro || !!files.length));
   $("#card h2").textContent = files.length ? "Add more documents" : "No documents yet";
   $("#files").hidden = !manage;
   $("footer").hidden = !chat;
@@ -156,7 +156,7 @@ function render() {
     destroy?.();
     destroy = null;
   }
-  question.disabled = !files.length || busy || uploading;
+  question.disabled = !loaded || busy || uploading;
   fileInput.disabled = busy || uploading || !loaded;
   document
     .querySelectorAll(".picker,.row button,[data-clear]")
@@ -551,6 +551,18 @@ $("footer form").onsubmit = (e) => {
   }
   question.value = "";
   user(text);
+  if (!files.length) {
+    const article = element("article");
+    const content = element("div", "content", "Upload a document so I can answer from it.");
+    const button = element("button", "picker", "Upload document");
+    button.onclick = () => (location.hash = "/documents");
+    article.append(element("div", "face"), content, button);
+    messages.append(article);
+    render();
+    bottom();
+    question.focus();
+    return;
+  }
   answer((_, receive) => stream("/api/chat", JSON.stringify({ question: text }), receive));
 };
 theme(document.body.dataset.theme);
