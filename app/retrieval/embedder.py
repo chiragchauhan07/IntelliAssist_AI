@@ -9,8 +9,10 @@ class Embedder(Protocol):
 
 
 class FastEmbedder:
+    name = "sentence-transformers/all-MiniLM-L6-v2"
+
     def __init__(self) -> None:
-        self.model = TextEmbedding(model_name="sentence-transformers/all-MiniLM-L6-v2")
+        self.model = TextEmbedding(model_name=self.name)
 
     def embed(self, texts: list[str]) -> np.ndarray:
         return np.asarray(list(self.model.embed(texts)), dtype=np.float32)

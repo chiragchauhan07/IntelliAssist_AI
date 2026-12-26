@@ -80,10 +80,26 @@ def api(tmp_path):
 
 
 def upload(client: TestClient, filename: str, content: bytes):
-    return client.post(
+    response = client.post(
         "/api/documents",
         files={"files": (filename, content, "text/plain")},
     )
+    return response
+
+
+def upload_result(response):
+    name, data = upload_events(response)[-1]
+    assert name == "final"
+    return data
+
+
+def upload_events(response):
+    events = []
+    for block in response.text.split("\n\n"):
+        if block.startswith("event:"):
+            name, data = block.split("\ndata: ", 1)
+            events.append((name[7:], json.loads(data)))
+    return events
 
 
 def test_session_cookie_is_random_http_only_and_same_site(api) -> None:
@@ -114,9 +130,9 @@ def test_documents_are_isolated_for_read_delete_and_summary(api) -> None:
     owner = TestClient(app)
     other = TestClient(app)
     try:
-        document_id = upload(owner, "private.txt", b"Private document content.").json()[
-            "documents"
-        ][0]["id"]
+        document_id = upload_result(
+            upload(owner, "private.txt", b"Private document content.")
+        )["documents"][0]["id"]
         calls = model.invoke_calls
 
         assert other.get(f"/api/documents/{document_id}/content").status_code == 404
@@ -136,7 +152,7 @@ def test_documents_are_isolated_for_read_delete_and_summary(api) -> None:
 
 def test_summary_and_sentiment_are_cached_per_document(api) -> None:
     client, _, _, model, _, _ = api
-    document_id = upload(client, "notes.txt", b"Some useful notes.").json()[
+    document_id = upload_result(upload(client, "notes.txt", b"Some useful notes."))[
         "documents"
     ][0]["id"]
 
@@ -160,9 +176,9 @@ def test_summary_and_sentiment_are_cached_per_document(api) -> None:
 
 def test_large_summary_uses_one_call_without_truncation(api) -> None:
     client, _, _, model, _, _ = api
-    document_id = upload(
-        client, "long.txt", ("A section has useful facts. " * 500).encode()
-    ).json()["documents"][0]["id"]
+    document_id = upload_result(
+        upload(client, "long.txt", ("A section has useful facts. " * 500).encode())
+    )["documents"][0]["id"]
 
     response = client.post(
         f"/api/documents/{document_id}/summary", json={"kind": "detailed"}
@@ -238,7 +254,7 @@ def test_upload_returns_each_file_result_and_rejects_large_batch_first(api) -> N
             ("files", ("bad.csv", b"Not supported.", "text/csv")),
         ],
     )
-    results = mixed.json()["documents"]
+    results = upload_result(mixed)["documents"]
     assert [item["status"] for item in results] == ["ready", "failed"]
     assert "reason" in results[1]
 
@@ -249,11 +265,42 @@ def test_upload_returns_each_file_result_and_rejects_large_batch_first(api) -> N
     assert too_many.status_code == 413
 
 
+def test_upload_stream_has_ordered_real_steps(api) -> None:
+    client, *_ = api
+    response = client.post(
+        "/api/documents", files={"files": ("notes.txt", b"Some text.", "text/plain")}
+    )
+    events = upload_events(response)
+    steps = [data for name, data in events if name == "upload"]
+
+    assert steps.pop(0)["state"] == "pending"
+    assert [step["step"] for step in steps] == [
+        "validation",
+        "validation",
+        "extraction",
+        "extraction",
+        "cleaning",
+        "cleaning",
+        "chunking",
+        "chunking",
+        "embedding",
+        "embedding",
+        "indexing",
+        "indexing",
+        "ready",
+    ]
+    assert steps[3]["details"]["pages"] == 1
+    assert steps[7]["details"]["chunks"] == 1
+    assert steps[-1]["details"]["document_id"] == events[-1][1]["documents"][0]["id"]
+
+
 def test_sentiment_invalid_reply_is_a_clear_client_error(api, monkeypatch) -> None:
     import app.api as routes
 
     client, *_ = api
-    document_id = upload(client, "notes.txt", b"Notes.").json()["documents"][0]["id"]
+    document_id = upload_result(upload(client, "notes.txt", b"Notes."))["documents"][0][
+        "id"
+    ]
 
     def invalid(*args, **kwargs):
         from app.llm.insights import InvalidModelResponse
@@ -271,7 +318,9 @@ def test_summary_and_sentiment_share_request_limit(api, monkeypatch) -> None:
 
     client, *_ = api
     monkeypatch.setattr(routes, "CHAT_LIMIT", 1)
-    document_id = upload(client, "notes.txt", b"Notes.").json()["documents"][0]["id"]
+    document_id = upload_result(upload(client, "notes.txt", b"Notes."))["documents"][0][
+        "id"
+    ]
     assert (
         client.post(
             f"/api/documents/{document_id}/summary", json={"kind": "short"}
@@ -284,9 +333,9 @@ def test_summary_and_sentiment_share_request_limit(api, monkeypatch) -> None:
 
 def test_partial_sentiment_response_discloses_analysis_limit(api) -> None:
     client, *_ = api
-    document_id = upload(client, "large.txt", ("word " * 200_000).encode()).json()[
-        "documents"
-    ][0]["id"]
+    document_id = upload_result(
+        upload(client, "large.txt", ("word " * 200_000).encode())
+    )["documents"][0]["id"]
 
     response = client.post(f"/api/documents/{document_id}/sentiment")
 
@@ -296,9 +345,9 @@ def test_partial_sentiment_response_discloses_analysis_limit(api) -> None:
 
 def test_history_keeps_sources_and_marks_deleted_document(api) -> None:
     client, *_ = api
-    document_id = upload(client, "source.txt", b"The document says this.").json()[
-        "documents"
-    ][0]["id"]
+    document_id = upload_result(
+        upload(client, "source.txt", b"The document says this.")
+    )["documents"][0]["id"]
     client.post("/api/chat", json={"question": "What does it say?"})
     before = client.get("/api/history").json()["messages"][1]["sources"]
     assert before[0]["filename"] == "source.txt"
@@ -314,19 +363,19 @@ def test_upload_limits_and_json_errors(api) -> None:
 
     too_large = upload(client, "big.txt", b"x" * (10 * 1024 * 1024 + 1))
     assert too_large.status_code == 200
-    assert too_large.json()["documents"][0]["status"] == "failed"
-    assert "10 MB" in too_large.json()["documents"][0]["reason"]
+    assert upload_result(too_large)["documents"][0]["status"] == "failed"
+    assert "10 MB" in upload_result(too_large)["documents"][0]["reason"]
     unsupported = upload(client, "notes.csv", b"hello")
     assert unsupported.status_code == 200
-    assert unsupported.json()["documents"][0]["status"] == "failed"
-    assert "Unsupported" in unsupported.json()["documents"][0]["reason"]
+    assert upload_result(unsupported)["documents"][0]["status"] == "failed"
+    assert "Unsupported" in upload_result(unsupported)["documents"][0]["reason"]
     assert "traceback" not in unsupported.text.lower()
     for number in range(5):
         assert upload(client, f"{number}.txt", b"A small note.").status_code == 200
     sixth = upload(client, "sixth.txt", b"Another note.")
     assert sixth.status_code == 200
-    assert sixth.json()["documents"][0]["status"] == "failed"
-    assert "at most 5" in sixth.json()["documents"][0]["reason"]
+    assert upload_result(sixth)["documents"][0]["status"] == "failed"
+    assert "at most 5" in upload_result(sixth)["documents"][0]["reason"]
     assert "traceback" not in sixth.text.lower()
 
 
@@ -358,7 +407,7 @@ def test_concurrent_uploads_keep_sqlite_and_faiss_in_sync(api) -> None:
                 headers={"Cookie": f"intelliassist_session={session_id}"},
                 files={"files": (filename, b"Orchid text in this file.", "text/plain")},
             )
-            return response.status_code, response.json()
+            return response.status_code, upload_result(response)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(concurrent_upload, ["a.txt", "b.txt"]))
@@ -395,3 +444,43 @@ def test_saved_sources_only_show_pdf_page_numbers(tmp_path) -> None:
     assert "page_number" not in sources[0]
     assert sources[1]["page_number"] == 2
     connection.close()
+
+
+def test_chat_progress_and_fallback(api, monkeypatch) -> None:
+    client, _, _, model, *_ = api
+    upload(client, "one.txt", b"Orchid watering.")
+
+    def respond(prompt):
+        if not model.stream_calls:
+            model.stream_calls += 1
+            raise TimeoutError("private detail")
+        yield "Water [S1]"
+
+    monkeypatch.setattr(model, "stream", respond)
+    response = client.post("/api/chat", json={"question": "Orchid watering"})
+    assert "private detail" not in response.text
+    steps = [data for name, data in upload_events(response) if name == "step"]
+    assert [s["step"] for s in steps if s["state"] == "active"] == [
+        "intent",
+        "keyword",
+        "semantic",
+        "fusion",
+        "relevance",
+        "generation",
+        "generation",
+        "citations",
+    ]
+    assert steps[3]["details"]["score"] == pytest.approx(1)
+    assert steps[5]["details"]["score"] == 1
+    assert steps[11]["state"] == "error"
+    assert steps[12]["details"]["fallback"]
+    assert steps[-1]["details"]["sources"] == 1
+    assert all(s["duration_ms"] >= 0 for s in steps)
+
+
+def test_failed_extraction_event(api) -> None:
+    client, *_ = api
+    events = upload_events(upload(client, "bad.pdf", b"broken"))
+    failed = events[-2][1]
+    assert failed["step"] == "extraction" and failed["state"] == "error"
+    assert failed["details"]["reason"] == events[-1][1]["documents"][0]["reason"]

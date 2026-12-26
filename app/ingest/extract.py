@@ -10,9 +10,7 @@ from docx.table import Table
 from docx.text.paragraph import Paragraph
 from pypdf import PdfReader
 
-
-class IngestionError(ValueError):
-    """A clear, user-facing error while reading an uploaded document."""
+from app.progress import IngestionError, step
 
 
 def clean_text(text: str) -> str:
@@ -46,13 +44,34 @@ def _docx_blocks(document: DocumentObject) -> Iterable[str]:
             yield "\n".join(rows)
 
 
-def extract_pages(filename: str, content: bytes) -> list[str]:
+def validate_file(filename: str, content: bytes) -> str:
     extension = PurePath(filename).suffix.lower()
     if extension not in {".pdf", ".txt", ".docx"}:
         raise IngestionError("Unsupported file type. Upload a PDF, TXT, or DOCX file.")
     if not content:
         raise IngestionError("The file is empty.")
 
+    return extension
+
+
+def extract_pages(filename: str, content: bytes) -> list[str]:
+    extension = validate_file(filename, content)
+    with step("extraction", "Extract text", format=extension) as info:
+        raw_pages = _extract(extension, content)
+        info["pages"] = len(raw_pages)
+    with step("cleaning", "Clean text") as info:
+        pages = [clean_text(page) for page in raw_pages]
+        info["characters"] = sum(map(len, pages))
+        if not any(pages):
+            raise IngestionError(
+                "This PDF has no selectable text."
+                if extension == ".pdf"
+                else "The file contains no readable text."
+            )
+    return pages
+
+
+def _extract(extension: str, content: bytes) -> list[str]:
     try:
         if extension == ".pdf":
             reader = PdfReader(BytesIO(content))
@@ -69,11 +88,4 @@ def extract_pages(filename: str, content: bytes) -> list[str]:
             raise
         raise IngestionError("The file is corrupt or cannot be read.") from error
 
-    pages = [clean_text(page) for page in raw_pages]
-    if not any(pages):
-        if extension == ".pdf":
-            raise IngestionError(
-                "This PDF has no selectable text. Scanned PDFs are not supported."
-            )
-        raise IngestionError("The file contains no readable text.")
-    return pages
+    return raw_pages

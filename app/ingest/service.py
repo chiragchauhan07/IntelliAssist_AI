@@ -2,6 +2,7 @@ import sqlite3
 
 from app.ingest.chunk import split_pages
 from app.ingest.extract import extract_pages
+from app.progress import step
 from app.retrieval.embedder import Embedder
 from app.retrieval.index import SessionIndexStore
 
@@ -15,8 +16,20 @@ def ingest_document(
     indexes: SessionIndexStore,
 ) -> int:
     pages = extract_pages(filename, content)
-    chunks = split_pages(pages)
-    with indexes.lock_for(session_id):
+    with step("chunking", "Split passages", library="LangChain") as info:
+        chunks = split_pages(pages)
+        info["chunks"] = len(chunks)
+    with step(
+        "embedding",
+        "Embed passages",
+        model=getattr(embedder, "name", type(embedder).__name__),
+    ) as info:
+        vectors = embedder.embed([chunk.text for chunk in chunks])
+        info["count"] = len(vectors)
+    with (
+        step("indexing", "Index in FAISS", count=len(chunks)),
+        indexes.lock_for(session_id),
+    ):
         snapshot = indexes.snapshot(session_id)
         connection.execute("BEGIN")
         try:
@@ -55,7 +68,7 @@ def ingest_document(
                 indexes.add(
                     session_id,
                     chunk_ids,
-                    embedder.embed([chunk.text for chunk in chunks]),
+                    vectors,
                 )
             connection.commit()
         except Exception:

@@ -5,7 +5,9 @@ from dataclasses import asdict, dataclass
 
 from app.llm.gemini import FALLBACK_MODEL, PRIMARY_MODEL, GeminiModel, with_fallback
 from app.llm.intent import Intent
+from app.llm.overview import answer_overview
 from app.llm.sources import public_sources
+from app.progress import step
 from app.retrieval.embedder import Embedder
 from app.retrieval.index import SessionIndexStore
 from app.retrieval.search import RetrievalResult, retrieve
@@ -65,7 +67,31 @@ class AnswerService:
 
     def stream(self, session_id: str, question: str) -> Iterator[AnswerEvent]:
         history = recent_messages(self.connection, session_id)
-        intent = self.classify_intent(question)
+        with step("intent", "Identify request") as info:
+            intent = self.classify_intent(question)
+            info["intent"] = intent
+        if intent == "overview":
+            models = []
+
+            def build(name: str) -> GeminiModel:
+                models.append(name)
+                return self.build_model(name)
+
+            with step("overview", "Summarize documents") as info:
+                answer, sources = answer_overview(
+                    self.connection, session_id, question, build
+                )
+                info["documents"] = len(sources)
+                info["calls"] = len(models)
+            yield AnswerEvent("token", answer)
+            yield AnswerEvent(
+                "final",
+                answer,
+                sources,
+                model=models[-1] if models else None,
+                intent=intent,
+            )
+            return
         if intent == "small_talk":
             yield from self._fixed_reply(
                 session_id, question, intent, "Hi! Ask me about your documents."
@@ -82,6 +108,7 @@ class AnswerService:
                         self.build_model,
                         lambda model: iter((model.invoke(prompt),)),
                         lambda: False,
+                        operation="rewrite",
                     )
                 )
                 if rewritten:
@@ -135,26 +162,30 @@ class AnswerService:
             )
             return
 
-        cleaned, _ = _clean_citations("".join(parts), labels, final=True)
-        tail, _ = _clean_citations(pending, labels, final=True)
-        if tail:
-            visible_text = True
-            yield AnswerEvent("token", tail)
-        answer = cleaned.strip()
-        if not answer:
-            yield AnswerEvent("error", "Gemini returned an empty answer. Please retry.")
-            return
-        sources = (
-            ()
-            if answer.startswith(NOT_FOUND)
-            else public_sources(
-                self.connection,
-                session_id,
-                self._cited_sources(answer, results),
+        with step("citations", "Check citations") as info:
+            cleaned, _ = _clean_citations("".join(parts), labels, final=True)
+            tail, _ = _clean_citations(pending, labels, final=True)
+            if tail:
+                visible_text = True
+                yield AnswerEvent("token", tail)
+            answer = cleaned.strip()
+            if not answer:
+                yield AnswerEvent(
+                    "error", "Gemini returned an empty answer. Please retry."
+                )
+                return
+            sources = (
+                ()
+                if answer.startswith(NOT_FOUND)
+                else public_sources(
+                    self.connection,
+                    session_id,
+                    self._cited_sources(answer, results),
+                )
             )
-        )
-        if answer.startswith(NOT_FOUND):
-            answer = NOT_FOUND
+            if answer.startswith(NOT_FOUND):
+                answer = NOT_FOUND
+            info["sources"] = len(sources)
         save_exchange(self.connection, session_id, question, answer, sources)
         yield AnswerEvent(
             "final",

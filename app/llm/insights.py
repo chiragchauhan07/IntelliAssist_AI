@@ -66,7 +66,7 @@ def summarize(
         f"\n\n{text}"
     )
     try:
-        _, result = next(
+        ((_, result),) = list(
             with_fallback(build_model, lambda model: iter((model.invoke(prompt),)))
         )
     except Exception as error:
@@ -98,7 +98,7 @@ def analyze_sentiment(
         f"text.\n\n{text}"
     )
     try:
-        _, result = next(
+        ((_, result),) = list(
             with_fallback(
                 build_model,
                 lambda model: iter((model.structured(prompt, Sentiment),)),

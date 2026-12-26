@@ -4,7 +4,7 @@ from pathlib import Path
 
 
 def connect(database: str | Path) -> sqlite3.Connection:
-    connection = sqlite3.connect(database)
+    connection = sqlite3.connect(database, check_same_thread=False)
     connection.execute("PRAGMA foreign_keys = ON")
     return connection
 

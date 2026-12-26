@@ -12,9 +12,9 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.config import settings
-from app.ingest.extract import IngestionError
+from app.ingest.extract import IngestionError, validate_file
 from app.ingest.service import delete_document, ingest_document
-from app.llm.gemini import PRIMARY_MODEL, GeminiModel
+from app.llm.gemini import GeminiModel
 from app.llm.insights import (
     InvalidModelResponse,
     ModelRateLimitError,
@@ -23,8 +23,8 @@ from app.llm.insights import (
     summarize,
 )
 from app.llm.intent import Intent, MiniLMIntentClassifier
-from app.llm.overview import answer_overview
 from app.llm.service import AnswerService
+from app.progress import select_file, step, stream_events
 from app.retrieval.embedder import FastEmbedder
 from app.retrieval.index import SessionIndexStore
 from app.storage.db import connect, initialize_database
@@ -88,10 +88,6 @@ def _allow_chat(session_id: str) -> bool:
         return True
 
 
-def _sse(event: str, data: object) -> str:
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-
 def _session_documents(
     connection: sqlite3.Connection, session_id: str
 ) -> list[tuple[int, str]]:
@@ -125,35 +121,70 @@ def upload_documents(
     connection: sqlite3.Connection = Depends(get_db),
     embedder: FastEmbedder = Depends(get_embedder),
     indexes: SessionIndexStore = Depends(get_indexes),
-) -> dict[str, list[dict[str, object]]]:
+) -> StreamingResponse:
     session_id = request.state.session_id
     if len(files) > MAX_DOCUMENTS:
         raise HTTPException(413, "Upload at most 5 files at a time.")
-    with indexes.lock_for(session_id):
-        count = connection.execute(
-            "SELECT COUNT(*) FROM documents WHERE session_id = ?", (session_id,)
-        ).fetchone()[0]
-        documents = []
-        for file in files:
-            filename = file.filename or "upload"
-            content = file.file.read(MAX_FILE_SIZE + 1)
-            try:
-                if len(content) > MAX_FILE_SIZE:
-                    raise IngestionError("File must be 10 MB or smaller.")
-                if count >= MAX_DOCUMENTS:
-                    raise IngestionError("A session can contain at most 5 documents.")
-                document_id = ingest_document(
-                    connection, filename, content, session_id, embedder, indexes
-                )
+
+    def process(emit: Callable) -> None:
+        outcomes = []
+        for i, file in enumerate(files):
+            emit(
+                "upload",
+                dict(
+                    index=i,
+                    filename=file.filename or "upload",
+                    step="validation",
+                    label="Validate file",
+                    state="pending",
+                    details={},
+                ),
+            )
+        with indexes.lock_for(session_id):
+            count = len(_session_documents(connection, session_id))
+            for i, file in enumerate(files):
+                filename = file.filename or "upload"
+                select_file(i, filename)
+                try:
+                    with step("validation", "Validate file") as info:
+                        if count >= MAX_DOCUMENTS:
+                            raise IngestionError(
+                                "A session can contain at most 5 documents."
+                            )
+                        content = file.file.read(MAX_FILE_SIZE + 1)
+                        if len(content) > MAX_FILE_SIZE:
+                            raise IngestionError("File must be 10 MB or smaller.")
+                        validate_file(filename, content)
+                        info["bytes"] = len(content)
+                    document_id = ingest_document(
+                        connection, filename, content, session_id, embedder, indexes
+                    )
+                except Exception as exc:
+                    reason = (
+                        str(exc)
+                        if isinstance(exc, IngestionError)
+                        else "Processing failed. Please retry."
+                    )
+                    outcomes.append(
+                        dict(filename=filename, status="failed", reason=reason)
+                    )
+                    continue
                 count += 1
-                documents.append(
-                    {"id": document_id, "filename": filename, "status": "ready"}
+                outcomes.append(dict(filename=filename, status="ready", id=document_id))
+                emit(
+                    "upload",
+                    dict(
+                        index=i,
+                        filename=filename,
+                        step="ready",
+                        label="Ready",
+                        state="done",
+                        details=dict(document_id=document_id),
+                    ),
                 )
-            except IngestionError as error:
-                documents.append(
-                    {"filename": filename, "status": "failed", "reason": str(error)}
-                )
-    return {"documents": documents}
+        emit("final", dict(documents=outcomes))
+
+    return stream_events(process)
 
 
 @router.get("/documents")
@@ -325,43 +356,30 @@ def chat(
     if not _allow_chat(session_id):
         raise HTTPException(429, "Chat rate limit reached. Try again shortly.")
 
-    def events() -> Iterator[str]:
+    def process(emit: Callable) -> None:
         try:
-            if classify_intent(question) == "overview":
-                answer, sources = answer_overview(
-                    connection, session_id, question, build_model
-                )
-                yield _sse("token", {"text": answer})
-                yield _sse(
-                    "final",
-                    {
-                        "text": answer,
-                        "sources": sources,
-                        "retrieval": [],
-                        "model": PRIMARY_MODEL,
-                    },
-                )
-                return
-
             service = AnswerService(
                 connection, embedder, indexes, classify_intent, build_model
             )
             for event in service.stream(session_id, question):
                 if event.event == "final":
-                    yield _sse(
+                    emit(
                         "final",
-                        {
-                            "text": event.text,
-                            "sources": event.sources,
-                            "retrieval": event.retrieval,
-                            "model": event.model,
-                        },
+                        dict(
+                            text=event.text,
+                            sources=event.sources,
+                            retrieval=event.retrieval,
+                            model=event.model,
+                        ),
                     )
                 else:
-                    yield _sse(event.event, {"text": event.text})
+                    emit(event.event, dict(text=event.text))
         except ModelRateLimitError as error:
-            yield _sse("error", {"message": str(error)})
+            emit("error", dict(message=str(error)))
         except Exception:
-            yield _sse("error", {"message": "The request could not be completed."})
+            emit(
+                "error",
+                dict(message="The request could not be completed. Please retry."),
+            )
 
-    return StreamingResponse(events(), media_type="text/event-stream")
+    return stream_events(process)

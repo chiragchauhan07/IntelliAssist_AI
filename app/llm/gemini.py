@@ -4,6 +4,8 @@ from typing import TypeVar
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel
 
+from app.progress import step
+
 PRIMARY_MODEL = "gemini-3.1-flash-lite"
 FALLBACK_MODEL = "gemini-4-hydrogen"
 T = TypeVar("T")
@@ -62,13 +64,16 @@ def with_fallback(
     visible_text: Callable[[], bool] = lambda: False,
     start_model: str = PRIMARY_MODEL,
     allow_fallback: bool = True,
+    operation: str = "generation",
 ) -> Iterator[tuple[str, T]]:
     names = [start_model]
     if allow_fallback and start_model != FALLBACK_MODEL:
         names.append(FALLBACK_MODEL)
     for name in names:
         try:
-            yield from ((name, item) for item in call(build_model(name)))
+            label = "Rewrite follow-up" if operation == "rewrite" else "Generate answer"
+            with step(operation, label, model=name, fallback=name == FALLBACK_MODEL):
+                yield from ((name, item) for item in call(build_model(name)))
             return
         except Exception as error:
             if name == FALLBACK_MODEL or visible_text() or not _retryable(error):
