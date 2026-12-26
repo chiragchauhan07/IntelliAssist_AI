@@ -1,0 +1,397 @@
+import json
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api import (
+    get_db,
+    get_embedder,
+    get_indexes,
+    get_intent_classifier,
+    get_model_builder,
+)
+from app.llm.sources import public_sources
+from app.main import app
+from app.retrieval.index import SessionIndexStore
+from app.storage.db import connect, initialize_database
+
+
+class FakeEmbedder:
+    def embed(self, texts: list[str]):
+        import numpy as np
+
+        return np.tile(np.asarray([[1.0, 0.0, 0.0]], dtype=np.float32), (len(texts), 1))
+
+
+class FakeModel:
+    def __init__(self) -> None:
+        self.stream_calls = 0
+        self.invoke_calls = 0
+
+    def invoke(self, prompt: str) -> str:
+        self.invoke_calls += 1
+        if "Return JSON" in prompt:
+            return '{"sentiment":"neutral","tone":"matter-of-fact"}'
+        return "A short summary of the document."
+
+    def stream(self, prompt: str):
+        self.stream_calls += 1
+        yield "The document says this. [S1]"
+
+    def structured(self, prompt: str, schema):
+        self.invoke_calls += 1
+        return schema(sentiment="neutral", tone="matter-of-fact")
+
+
+@pytest.fixture
+def api(tmp_path):
+    database = tmp_path / "app.sqlite3"
+    indexes = SessionIndexStore(tmp_path / "faiss")
+    embedder = FakeEmbedder()
+    model = FakeModel()
+    connections = []
+    closed = []
+
+    def db_dependency():
+        connection = connect(database)
+        initialize_database(connection)
+        connections.append(connection)
+        try:
+            yield connection
+        finally:
+            connection.close()
+            closed.append(True)
+
+    app.dependency_overrides[get_db] = db_dependency
+    app.dependency_overrides[get_indexes] = lambda: indexes
+    app.dependency_overrides[get_embedder] = lambda: embedder
+    app.dependency_overrides[get_intent_classifier] = lambda: (
+        lambda question: (
+            "overview"
+            if "what is this document about" in question.lower()
+            else "question"
+        )
+    )
+    app.dependency_overrides[get_model_builder] = lambda: lambda _: model
+    with TestClient(app) as client:
+        yield client, database, indexes, model, connections, closed
+    app.dependency_overrides.clear()
+
+
+def upload(client: TestClient, filename: str, content: bytes):
+    return client.post(
+        "/api/documents",
+        files={"files": (filename, content, "text/plain")},
+    )
+
+
+def test_session_cookie_is_random_http_only_and_same_site(api) -> None:
+    client, _, _, _, _, _ = api
+
+    first = client.get("/api/documents")
+    cookie = first.headers["set-cookie"].lower()
+
+    assert first.status_code == 200
+    assert "httponly" in cookie
+    assert "samesite=lax" in cookie
+    assert client.cookies.get("intelliassist_session")
+
+
+def test_session_cookie_is_secure_in_production(api, monkeypatch) -> None:
+    from app.config import settings
+
+    client, *_ = api
+    monkeypatch.setattr(settings, "environment", "production")
+
+    response = client.get("/api/documents")
+
+    assert "secure" in response.headers["set-cookie"].lower()
+
+
+def test_documents_are_isolated_for_read_delete_and_summary(api) -> None:
+    _, _, _, model, _, _ = api
+    owner = TestClient(app)
+    other = TestClient(app)
+    try:
+        document_id = upload(owner, "private.txt", b"Private document content.").json()[
+            "documents"
+        ][0]["id"]
+        calls = model.invoke_calls
+
+        assert other.get(f"/api/documents/{document_id}/content").status_code == 404
+        assert other.delete(f"/api/documents/{document_id}").status_code == 404
+        assert (
+            other.post(
+                f"/api/documents/{document_id}/summary", json={"kind": "short"}
+            ).status_code
+            == 404
+        )
+        assert other.get("/api/documents").json() == {"documents": []}
+        assert model.invoke_calls == calls
+    finally:
+        owner.close()
+        other.close()
+
+
+def test_summary_and_sentiment_are_cached_per_document(api) -> None:
+    client, _, _, model, _, _ = api
+    document_id = upload(client, "notes.txt", b"Some useful notes.").json()[
+        "documents"
+    ][0]["id"]
+
+    first = client.post(f"/api/documents/{document_id}/summary", json={"kind": "short"})
+    again = client.post(f"/api/documents/{document_id}/summary", json={"kind": "short"})
+    detailed = client.post(
+        f"/api/documents/{document_id}/summary", json={"kind": "detailed"}
+    )
+    section_wise = client.post(
+        f"/api/documents/{document_id}/summary", json={"kind": "section-wise"}
+    )
+    sentiment = client.post(f"/api/documents/{document_id}/sentiment")
+    client.post(f"/api/documents/{document_id}/sentiment")
+
+    assert first.json()["summary"] == again.json()["summary"]
+    assert detailed.json()["kind"] == "detailed"
+    assert section_wise.json()["kind"] == "section-wise"
+    assert sentiment.json()["tone"] == "matter-of-fact"
+    assert model.invoke_calls == 4
+
+
+def test_large_summary_uses_one_call_without_truncation(api) -> None:
+    client, _, _, model, _, _ = api
+    document_id = upload(
+        client, "long.txt", ("A section has useful facts. " * 500).encode()
+    ).json()["documents"][0]["id"]
+
+    response = client.post(
+        f"/api/documents/{document_id}/summary", json={"kind": "detailed"}
+    )
+
+    assert response.status_code == 200
+    assert model.invoke_calls == 1
+    assert "Only part of the document was analyzed" not in response.json()["summary"]
+
+
+def test_chat_sse_keeps_db_open_and_adds_filename_without_text_page(api) -> None:
+    client, _, _, model, _, closed = api
+    upload(client, "report.txt", b"The document says this.")
+
+    response = client.post("/api/chat", json={"question": "What does it say?"})
+
+    assert response.status_code == 200
+    assert "event: token" in response.text
+    final = response.text.split("event: final\ndata: ", 1)[1].split("\n\n", 1)[0]
+    data = json.loads(final)
+    assert data["sources"][0]["filename"] == "report.txt"
+    assert "page_number" not in data["sources"][0]
+    assert model.stream_calls == 1
+    assert closed[-1]
+    history = client.get("/api/history")
+    assert [message["role"] for message in history.json()["messages"]] == [
+        "user",
+        "assistant",
+    ]
+    assert client.delete("/api/history").status_code == 204
+    assert client.get("/api/history").json() == {"messages": []}
+    assert "page_number" not in history.json()["messages"][1]["sources"][0]
+
+
+def test_overview_chat_summarizes_every_owned_document_without_retrieval(api) -> None:
+    client, _, _, model, _, _ = api
+    upload(client, "one.txt", b"First document.")
+    upload(client, "two.txt", b"Second document.")
+
+    response = client.post(
+        "/api/chat", json={"question": "What is this document about?"}
+    )
+    final = response.text.split("event: final\ndata: ", 1)[1].split("\n\n", 1)[0]
+    data = json.loads(final)
+
+    assert "one.txt:" in data["text"]
+    assert "two.txt:" in data["text"]
+    assert data["retrieval"] == []
+    assert model.invoke_calls == 2
+
+
+def test_topic_summary_uses_normal_retrieval(api) -> None:
+    client, _, _, model, _, _ = api
+    upload(client, "refund.txt", b"Refunds require a receipt within 30 days.")
+
+    response = client.post(
+        "/api/chat", json={"question": "Summarize the refund policy"}
+    )
+    final = response.text.split("event: final\ndata: ", 1)[1].split("\n\n", 1)[0]
+    data = json.loads(final)
+
+    assert data["retrieval"]
+    assert data["sources"][0]["filename"] == "refund.txt"
+    assert model.stream_calls == 1
+
+
+def test_upload_returns_each_file_result_and_rejects_large_batch_first(api) -> None:
+    client, *_ = api
+    mixed = client.post(
+        "/api/documents",
+        files=[
+            ("files", ("good.txt", b"Some text.", "text/plain")),
+            ("files", ("bad.csv", b"Not supported.", "text/csv")),
+        ],
+    )
+    results = mixed.json()["documents"]
+    assert [item["status"] for item in results] == ["ready", "failed"]
+    assert "reason" in results[1]
+
+    too_many = client.post(
+        "/api/documents",
+        files=[("files", (f"{i}.txt", b"x", "text/plain")) for i in range(6)],
+    )
+    assert too_many.status_code == 413
+
+
+def test_sentiment_invalid_reply_is_a_clear_client_error(api, monkeypatch) -> None:
+    import app.api as routes
+
+    client, *_ = api
+    document_id = upload(client, "notes.txt", b"Notes.").json()["documents"][0]["id"]
+
+    def invalid(*args, **kwargs):
+        from app.llm.insights import InvalidModelResponse
+
+        raise InvalidModelResponse("The sentiment response was invalid.")
+
+    monkeypatch.setattr(routes, "analyze_sentiment", invalid)
+    response = client.post(f"/api/documents/{document_id}/sentiment")
+    assert response.status_code == 502
+    assert response.json()["error"]["message"] == "The sentiment response was invalid."
+
+
+def test_summary_and_sentiment_share_request_limit(api, monkeypatch) -> None:
+    import app.api as routes
+
+    client, *_ = api
+    monkeypatch.setattr(routes, "CHAT_LIMIT", 1)
+    document_id = upload(client, "notes.txt", b"Notes.").json()["documents"][0]["id"]
+    assert (
+        client.post(
+            f"/api/documents/{document_id}/summary", json={"kind": "short"}
+        ).status_code
+        == 200
+    )
+    limited = client.post(f"/api/documents/{document_id}/sentiment")
+    assert limited.status_code == 429
+
+
+def test_partial_sentiment_response_discloses_analysis_limit(api) -> None:
+    client, *_ = api
+    document_id = upload(client, "large.txt", ("word " * 200_000).encode()).json()[
+        "documents"
+    ][0]["id"]
+
+    response = client.post(f"/api/documents/{document_id}/sentiment")
+
+    assert response.status_code == 200
+    assert "Only part of the document was analyzed" in response.json()["notice"]
+
+
+def test_history_keeps_sources_and_marks_deleted_document(api) -> None:
+    client, *_ = api
+    document_id = upload(client, "source.txt", b"The document says this.").json()[
+        "documents"
+    ][0]["id"]
+    client.post("/api/chat", json={"question": "What does it say?"})
+    before = client.get("/api/history").json()["messages"][1]["sources"]
+    assert before[0]["filename"] == "source.txt"
+    assert before[0]["available"] is True
+
+    client.delete(f"/api/documents/{document_id}")
+    after = client.get("/api/history").json()["messages"][1]["sources"]
+    assert after[0]["available"] is False
+
+
+def test_upload_limits_and_json_errors(api) -> None:
+    client, *_ = api
+
+    too_large = upload(client, "big.txt", b"x" * (10 * 1024 * 1024 + 1))
+    assert too_large.status_code == 200
+    assert too_large.json()["documents"][0]["status"] == "failed"
+    assert "10 MB" in too_large.json()["documents"][0]["reason"]
+    unsupported = upload(client, "notes.csv", b"hello")
+    assert unsupported.status_code == 200
+    assert unsupported.json()["documents"][0]["status"] == "failed"
+    assert "Unsupported" in unsupported.json()["documents"][0]["reason"]
+    assert "traceback" not in unsupported.text.lower()
+    for number in range(5):
+        assert upload(client, f"{number}.txt", b"A small note.").status_code == 200
+    sixth = upload(client, "sixth.txt", b"Another note.")
+    assert sixth.status_code == 200
+    assert sixth.json()["documents"][0]["status"] == "failed"
+    assert "at most 5" in sixth.json()["documents"][0]["reason"]
+    assert "traceback" not in sixth.text.lower()
+
+
+def test_chat_question_length_and_rate_limit(api, monkeypatch) -> None:
+    import app.api as routes
+
+    client, *_ = api
+    monkeypatch.setattr(routes, "CHAT_LIMIT", 1)
+    first = client.post("/api/chat", json={"question": "x" * 4001})
+    assert first.status_code == 422
+    upload(client, "notes.txt", b"A short note.")
+    assert (
+        client.post("/api/chat", json={"question": "What does it say?"}).status_code
+        == 200
+    )
+    limited = client.post("/api/chat", json={"question": "What else?"})
+    assert limited.status_code == 429
+    assert limited.json()["error"]["code"] == "http_429"
+
+
+def test_concurrent_uploads_keep_sqlite_and_faiss_in_sync(api) -> None:
+    _, database, indexes, _, _, _ = api
+    session_id = "parallel-session"
+
+    def concurrent_upload(filename: str):
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/documents",
+                headers={"Cookie": f"intelliassist_session={session_id}"},
+                files={"files": (filename, b"Orchid text in this file.", "text/plain")},
+            )
+            return response.status_code, response.json()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(concurrent_upload, ["a.txt", "b.txt"]))
+
+    assert [status for status, _ in results] == [200, 200]
+    connection = connect(database)
+    chunk_ids = [row[0] for row in connection.execute("SELECT id FROM chunks")]
+    assert len(chunk_ids) == 2
+    index = indexes.load(session_id)
+    assert index.ntotal == 2
+    import faiss
+
+    assert set(faiss.vector_to_array(index.id_map).tolist()) == set(chunk_ids)
+    connection.close()
+
+
+def test_saved_sources_only_show_pdf_page_numbers(tmp_path) -> None:
+    connection = connect(":memory:")
+    initialize_database(connection)
+    connection.executemany(
+        "INSERT INTO documents (id, session_id, filename) VALUES (?, ?, ?)",
+        [(1, "s", "notes.txt"), (2, "s", "paper.pdf")],
+    )
+
+    sources = public_sources(
+        connection,
+        "s",
+        (
+            {"document_id": 1, "page_number": 1, "label": "[S1]"},
+            {"document_id": 2, "page_number": 2, "label": "[S2]"},
+        ),
+    )
+
+    assert "page_number" not in sources[0]
+    assert sources[1]["page_number"] == 2
+    connection.close()

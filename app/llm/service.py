@@ -3,8 +3,9 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 
-from app.llm.gemini import FALLBACK_MODEL, PRIMARY_MODEL, GeminiModel
+from app.llm.gemini import FALLBACK_MODEL, PRIMARY_MODEL, GeminiModel, with_fallback
 from app.llm.intent import Intent
+from app.llm.sources import public_sources
 from app.retrieval.embedder import Embedder
 from app.retrieval.index import SessionIndexStore
 from app.retrieval.search import RetrievalResult, retrieve
@@ -21,20 +22,6 @@ class AnswerEvent:
     retrieval: tuple[dict[str, object], ...] = ()
     model: str | None = None
     intent: str | None = None
-
-
-def _retryable(error: Exception) -> bool:
-    for value in (error, error.__cause__, error.__context__):
-        if value is None:
-            continue
-        code = getattr(value, "status_code", None) or getattr(value, "code", None)
-        response = getattr(value, "response", None)
-        code = code or getattr(response, "status_code", None)
-        if code in (429, 500, 503, 504) or isinstance(value, TimeoutError):
-            return True
-        if "timeout" in type(value).__name__.lower():
-            return True
-    return False
 
 
 def _clean_citations(
@@ -76,29 +63,6 @@ class AnswerService:
         self.classify_intent = classify_intent
         self.build_model = build_model
 
-    def _with_fallback(
-        self,
-        call: Callable[[GeminiModel], Iterator[str]],
-        visible_text: Callable[[], bool],
-        start_model: str = PRIMARY_MODEL,
-        allow_fallback: bool = True,
-    ) -> Iterator[tuple[str, str]]:
-        model_names = [start_model]
-        if allow_fallback and start_model != FALLBACK_MODEL:
-            model_names.append(FALLBACK_MODEL)
-        for model_name in model_names:
-            try:
-                for part in call(self.build_model(model_name)):
-                    yield model_name, part
-                return
-            except Exception as error:
-                if (
-                    model_name == FALLBACK_MODEL
-                    or visible_text()
-                    or not _retryable(error)
-                ):
-                    raise
-
     def stream(self, session_id: str, question: str) -> Iterator[AnswerEvent]:
         history = recent_messages(self.connection, session_id)
         intent = self.classify_intent(question)
@@ -107,15 +71,6 @@ class AnswerService:
                 session_id, question, intent, "Hi! Ask me about your documents."
             )
             return
-        if intent == "summary":
-            yield from self._fixed_reply(
-                session_id,
-                question,
-                intent,
-                "Document summaries are coming in a later phase.",
-            )
-            return
-
         model_name = PRIMARY_MODEL
         fallback_used = False
         search_query = question
@@ -123,8 +78,10 @@ class AnswerService:
             prompt = self._rewrite_prompt(history, question)
             try:
                 rewritten = list(
-                    self._with_fallback(
-                        lambda model: iter((model.invoke(prompt),)), lambda: False
+                    with_fallback(
+                        self.build_model,
+                        lambda model: iter((model.invoke(prompt),)),
+                        lambda: False,
                     )
                 )
                 if rewritten:
@@ -156,8 +113,12 @@ class AnswerService:
             yield from model.stream(prompt)
 
         try:
-            for attempt_model, part in self._with_fallback(
-                stream, lambda: visible_text, model_name, not fallback_used
+            for attempt_model, part in with_fallback(
+                self.build_model,
+                stream,
+                lambda: visible_text,
+                model_name,
+                not fallback_used,
             ):
                 if attempt_model != model_name:
                     parts.clear()
@@ -184,11 +145,17 @@ class AnswerService:
             yield AnswerEvent("error", "Gemini returned an empty answer. Please retry.")
             return
         sources = (
-            () if answer.startswith(NOT_FOUND) else self._cited_sources(answer, results)
+            ()
+            if answer.startswith(NOT_FOUND)
+            else public_sources(
+                self.connection,
+                session_id,
+                self._cited_sources(answer, results),
+            )
         )
         if answer.startswith(NOT_FOUND):
             answer = NOT_FOUND
-        save_exchange(self.connection, session_id, question, answer)
+        save_exchange(self.connection, session_id, question, answer, sources)
         yield AnswerEvent(
             "final",
             answer,

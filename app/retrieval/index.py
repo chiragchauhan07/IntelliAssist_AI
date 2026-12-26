@@ -2,6 +2,7 @@ import os
 import tempfile
 from hashlib import sha256
 from pathlib import Path
+from threading import Lock, RLock
 
 import faiss
 import numpy as np
@@ -10,6 +11,12 @@ import numpy as np
 class SessionIndexStore:
     def __init__(self, directory: str | Path = "data/faiss") -> None:
         self.directory = Path(directory)
+        self._guard = Lock()
+        self._session_locks: dict[str, RLock] = {}
+
+    def lock_for(self, session_id: str) -> RLock:
+        with self._guard:
+            return self._session_locks.setdefault(session_id, RLock())
 
     def path_for(self, session_id: str) -> Path:
         name = sha256(session_id.encode()).hexdigest()

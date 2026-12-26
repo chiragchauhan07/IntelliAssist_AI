@@ -3,6 +3,11 @@ import pytest
 
 from app.ingest.service import ingest_document
 from app.llm.gemini import FALLBACK_MODEL, PRIMARY_MODEL, _text_content
+from app.llm.insights import (
+    InvalidModelResponse,
+    analyze_sentiment,
+    summarize,
+)
 from app.llm.intent import MiniLMIntentClassifier
 from app.llm.service import NOT_FOUND, AnswerService, _clean_citations
 from app.retrieval.index import SessionIndexStore
@@ -27,8 +32,6 @@ class FixedIntent:
     def classify(self, text: str) -> str:
         if text == "hello":
             return "small_talk"
-        if text == "summarize":
-            return "summary"
         return "question"
 
 
@@ -135,16 +138,6 @@ def test_small_talk_uses_fixed_reply_without_gemini(tmp_path) -> None:
     assert created == []
     assert model.prompts == []
     assert recent_messages(connection, "session-b") == []
-
-
-def test_summary_request_is_deferred_without_gemini(tmp_path) -> None:
-    model = FakeModel(["should not be called"])
-    service, _, created = setup_service(tmp_path, model)
-
-    events = list(service.stream("session-a", "summarize"))
-
-    assert events[-1].intent == "summary"
-    assert created == []
 
 
 @pytest.mark.parametrize("code", [429, 500, 503, 504])
@@ -315,11 +308,110 @@ def test_minilm_intent_classifier_uses_local_embedding_similarity() -> None:
 
     classifier = MiniLMIntentClassifier(IntentVectors())
 
-    assert classifier.classify("Give me a summary") == "summary"
+    assert classifier.classify("Give me a summary") == "overview"
     assert classifier.classify("hello") == "small_talk"
     assert classifier.classify("Where does it mention orchids?") == "question"
+
+
+def test_intent_routes_only_whole_document_requests_to_overview() -> None:
+    class IntentVectors:
+        def embed(self, texts: list[str]) -> np.ndarray:
+            return np.asarray(
+                [
+                    [1.0, 0.0, 0.0]
+                    if "summar" in text.lower() or "overview" in text.lower()
+                    else [0.0, 1.0, 0.0]
+                    for text in texts
+                ],
+                dtype=np.float32,
+            )
+
+    classifier = MiniLMIntentClassifier(IntentVectors())
+    overview = (
+        "Summarize the document",
+        "Summarise this PDF",
+        "summarize all documents",
+        "what's this about?",
+        "tldr",
+    )
+    questions = (
+        "Summarize the refund policy",
+        "Summarize section 2",
+        "What does it say about fees?",
+    )
+    assert all(classifier.classify(text) == "overview" for text in overview)
+    assert all(classifier.classify(text) == "question" for text in questions)
 
 
 def test_gemini_adapter_extracts_langchain_text_blocks() -> None:
     assert _text_content([{"type": "text", "text": "Answer"}]) == "Answer"
     assert _text_content("Answer") == "Answer"
+
+
+def test_sentiment_uses_structured_output_and_rejects_invalid_model_result() -> None:
+    connection = connect(":memory:")
+    initialize_database(connection)
+    connection.execute(
+        "INSERT INTO documents (id, session_id, filename) VALUES (1, 's', 'a.txt')"
+    )
+
+    class InsightModel:
+        def structured(self, prompt: str, schema):
+            return schema(sentiment="positive", tone="warm")
+
+    good, partial = analyze_sentiment(
+        connection,
+        1,
+        "A note.",
+        lambda _: InsightModel(),
+    )
+    assert good.sentiment == "positive"
+    assert partial is False
+
+    connection.execute(
+        "INSERT INTO documents (id, session_id, filename) VALUES (2, 's', 'b.txt')"
+    )
+
+    class BrokenStructuredModel:
+        def structured(self, prompt: str, schema):
+            raise ValueError("provider parser rejected malformed output")
+
+    with pytest.raises(InvalidModelResponse):
+        analyze_sentiment(connection, 2, "A note.", lambda _: BrokenStructuredModel())
+    connection.close()
+
+
+def test_large_insights_use_one_call_and_disclose_truncation() -> None:
+    connection = connect(":memory:")
+    initialize_database(connection)
+    connection.execute(
+        "INSERT INTO documents (id, session_id, filename) VALUES (1, 's', 'large.txt')"
+    )
+
+    class InsightModel:
+        calls = 0
+
+        def invoke(self, prompt: str) -> str:
+            self.calls += 1
+            return "Condensed result."
+
+        def structured(self, prompt: str, schema):
+            self.calls += 1
+            return schema(sentiment="neutral", tone="plain")
+
+    model = InsightModel()
+
+    def model_builder(_):
+        return model
+
+    summary = summarize(connection, 1, "word " * 200_001, "short", model_builder)
+    assert "Only part of the document was analyzed" in summary
+    assert model.calls == 1
+
+    connection.execute(
+        "INSERT INTO documents (id, session_id, filename) VALUES (2, 's', 'large2.txt')"
+    )
+    _, partial = analyze_sentiment(connection, 2, "word " * 200_001, model_builder)
+    assert partial is True
+    assert model.calls == 2
+    connection.close()

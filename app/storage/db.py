@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from pathlib import Path
 
@@ -38,7 +39,15 @@ def initialize_database(connection: sqlite3.Connection) -> None:
             id INTEGER PRIMARY KEY,
             session_id TEXT NOT NULL,
             role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-            content TEXT NOT NULL
+            content TEXT NOT NULL,
+            sources TEXT NOT NULL DEFAULT '[]'
+        );
+
+        CREATE TABLE IF NOT EXISTS document_insights (
+            document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL,
+            content TEXT NOT NULL,
+            PRIMARY KEY (document_id, kind)
         );
         """
     )
@@ -49,11 +58,16 @@ def save_exchange(
     session_id: str,
     question: str,
     answer: str,
+    sources: tuple[dict[str, object], ...] = (),
 ) -> None:
     with connection:
         connection.executemany(
-            "INSERT INTO messages (session_id, role, content) VALUES (?, ?, ?)",
-            ((session_id, "user", question), (session_id, "assistant", answer)),
+            "INSERT INTO messages (session_id, role, content, sources) "
+            "VALUES (?, ?, ?, ?)",
+            (
+                (session_id, "user", question, "[]"),
+                (session_id, "assistant", answer, json.dumps(sources)),
+            ),
         )
 
 
