@@ -26,6 +26,12 @@ export function picker(box, selected) {
     box.append(label);
   }
 }
+function showPassword(show) {
+  fields.password.type = show ? "text" : "password";
+  $("#eye").setAttribute("aria-label", show ? "Hide password" : "Show password");
+}
+$("#eye").onclick = () => showPassword(fields.password.type === "password");
+
 function screen() {
   const signup = location.hash === "#/signup" && !current;
   const profile = signup || !!current;
@@ -43,6 +49,7 @@ function screen() {
     field.disabled = field.parentElement.hidden = !!current;
   }
   fields.password.value = "";
+  showPassword(false);
   fields.password.autocomplete = signup ? "new-password" : "current-password";
   $("#google").hidden = $("#switch").hidden = !!current;
   $("#switch").href = signup ? "#/login" : "#/signup";

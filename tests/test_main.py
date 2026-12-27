@@ -50,6 +50,8 @@ def test_account_navigation_and_avatars():
     client = TestClient(app)
     page = client.get("/").text
     assert 'class="signed-out"' in page
+    assert 'name="password" type="password"' in page
+    assert 'id="eye" type="button" aria-label="Show password"' in page
     for route in ("signup", "chat", "documents", "settings"):
         assert f'href="#/{route}"' in page
     assert 'id="new-chat" href="#/chat"' in page

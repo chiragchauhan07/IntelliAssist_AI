@@ -24,9 +24,17 @@
           >Name<input name="display" maxlength="64" autocomplete="name"
         /></label>
         <label>Email<input name="email" type="email" required autocomplete="email" /></label>
-        <label
-          >Password<input name="password" type="password" required autocomplete="current-password"
-        /></label>
+        <div id="password-field">
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" required autocomplete="current-password" />
+          <button id="eye" type="button" aria-label="Show password">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+              <path d="M2 12Q12 -3 22 12Q12 27 2 12Z" />
+              <circle cx="12" cy="12" r="3" />
+              <path d="M3 3L21 21" />
+            </svg>
+          </button>
+        </div>
         <fieldset id="avatars" hidden><legend>Choose an avatar</legend></fieldset>
         <p id="auth-error" role="alert"></p>
         <button id="submit-auth">Log in</button>

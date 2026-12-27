@@ -560,6 +560,18 @@ body:not(.signed-out) #account {
   padding: 12px;
   margin-top: 4px;
 }
+#password-field { position: relative; }
+#auth #password { padding-right: 48px; }
+#auth #eye {
+  position: absolute;
+  bottom: 1px;
+  right: 1px;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: transparent;
+}
+#password[type="password"] + #eye path:last-child { display: none; }
 #auth #submit-auth,
 #settings button[type="submit"] {
   background: var(--ink);
