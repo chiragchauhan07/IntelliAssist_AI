@@ -15,7 +15,7 @@ from app.llm.service import (
     _clean_citations,
     _preview,
 )
-from app.retrieval.search import retrieve
+from app.retrieval.search import retrieve, target_document
 from app.storage.db import list_conversations, recent_messages, save_exchange
 
 OWNER = "00000000-0000-0000-0000-000000000001"
@@ -265,6 +265,39 @@ def test_citation_cleaner_handles_grouped_partial_stream() -> None:
 
 def test_server_keeps_original_passage_labels():
     assert _clean_citations("First [S3], then [S1].", 3) == "First [S3], then [S1]."
+
+
+def test_filename_target():
+    names = {1: "codex-frontend_prompt.md", 2: "other.txt"}
+    assert target_document(names, "Tell me about the Codex FRONTEND document") == 1
+    assert target_document(names, "What does other say?") == 2
+    assert target_document(names, "What does Codex say?") == 1
+    assert (
+        target_document({1: "orchid.txt", 2: "orchid-more.txt"}, "orchid care") is None
+    )
+    assert target_document(names, "a general question") is None
+    assert target_document({1: "a.txt"}, "third line?") == 1
+    assert target_document({1: "a.txt", 2: "a.md"}, "a") is None
+
+
+def test_rewritten_target_sends_all_chunks_once_in_order(connection):
+    model = FakeModel(["Third [S1] and last [S6]"], "Codex frontend third line")
+    service, _, _ = setup_service(connection, model)
+    text = "Intro\n\nThird\n" + " ".join(f"word{i}" for i in range(1050))
+    doc = ingest_document(
+        connection, "codex-frontend-prompt.md", text.encode(), OWNER, service.embedder
+    )
+    cid = save_exchange(connection, OWNER, None, "Codex frontend?", "Intro")
+    answer = list(service.stream(OWNER, "third line?", cid))[-1]
+    prompt = model.prompts[0]
+    assert "orchid.txt" not in prompt and "codex-frontend-prompt.md" in prompt
+    assert prompt.count("word500") == 1
+    assert "Line 3: Third" in prompt
+    assert prompt.index("Intro") < prompt.index("word500") < prompt.index("word1049")
+    assert len(answer.sources) == 2
+    for source in answer.sources:
+        assert source["document_id"] == doc
+        assert text[source["start_offset"] : source["end_offset"]] == source["text"]
 
 
 def test_retrieval_returns_only_four_after_fusion(connection) -> None:

@@ -1,4 +1,6 @@
+import re
 from dataclasses import dataclass
+from pathlib import PurePath
 
 import faiss
 import numpy as np
@@ -14,17 +16,53 @@ MAX_RETRIEVAL_RESULTS = 4
 
 
 @dataclass(frozen=True)
-class RetrievalResult:
+class Passage:
     document_id: int
     page_number: int
     start_offset: int
     end_offset: int
     text: str
+
+
+@dataclass(frozen=True)
+class RetrievalResult(Passage):
     semantic_score: float
     tfidf_score: float
     semantic_rank: int
     tfidf_rank: int
     fused_rank: int
+
+
+def target_document(names: dict[int, str], question: str) -> int | None:
+    if len(names) == 1:
+        return next(iter(names))
+    words = set(re.findall(r"[^\W_]+", question.casefold()))
+    scores = {}
+    for doc, name in names.items():
+        tokens = set(re.findall(r"[^\W_]+", PurePath(name).stem.casefold()))
+        if matches := words & tokens:
+            scores[doc] = len(matches)
+    best = max(scores.values(), default=0)
+    winners = [doc for doc in scores if scores[doc] == best]
+    return winners[0] if len(winners) == 1 else None
+
+
+def small_document(connection: Connection, user: str, doc: int) -> list[Passage]:
+    rows = connection.execute(
+        """WITH spans AS (
+               SELECT user_id,document_id,page_number,end_offset,
+                      lag(end_offset,1,0) OVER (
+                          PARTITION BY page_number ORDER BY start_offset
+                      ) AS first_char
+               FROM chunks WHERE user_id=%s AND document_id=%s
+           )
+           SELECT page_number,first_char,end_offset,
+                  substring(page_text from first_char+1 for end_offset-first_char)
+           FROM spans JOIN pages USING (user_id,document_id,page_number)
+           ORDER BY page_number,first_char""",
+        (user, doc),
+    ).fetchall()
+    return [Passage(doc, *row) for row in rows]
 
 
 def _ranks(scores: np.ndarray) -> np.ndarray:

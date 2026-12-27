@@ -229,7 +229,7 @@ def test_overview_chat_summarizes_every_owned_document_without_retrieval(api) ->
 
 def test_topic_summary_uses_normal_retrieval(api) -> None:
     client, _, model, _ = api
-    upload(client, "refund.txt", b"Refunds require a receipt within 30 days.")
+    upload(client, "refund.txt", b"Refunds require a receipt within 30 days." * 600)
 
     response = client.post(
         "/api/chat", json={"question": "Summarize the refund policy"}
@@ -494,6 +494,7 @@ def test_saved_sources_keep_page_slide_and_sheet_numbers(connection) -> None:
 def test_chat_progress_and_fallback(api, monkeypatch) -> None:
     client, _, model, _ = api
     upload(client, "one.txt", b"Orchid watering.")
+    upload(client, "two.txt", b"Garden birds.")
 
     def respond(prompt):
         if not model.stream_calls:
