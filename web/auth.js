@@ -182,4 +182,7 @@ try {
   $("#google").disabled = $("#submit-auth").disabled = false;
 } catch {
   errorBox.textContent = "Could not load sign-in. Check your connection and refresh.";
+} finally {
+  $("#account .skeleton").hidden = true;
+  form.hidden = false;
 }

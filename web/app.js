@@ -154,6 +154,13 @@ function listChats() {
   }
 }
 
+function skeleton(container) {
+  const shape = $("#account .skeleton").cloneNode(true);
+  shape.hidden = false;
+  container.replaceChildren(shape);
+  return shape;
+}
+
 async function openChat(id) {
   closeEvidence(false);
   if (!current.loading) current.nodes = [...messages.children];
@@ -166,8 +173,7 @@ async function openChat(id) {
   listChats();
   render();
   if (!view.loading) return bottom();
-  const loading = element("p", "loading", "Loading chat…");
-  messages.append(loading);
+  const loading = skeleton(messages);
   try {
     const data = await requestJson("/api/conversations/" + id + "/messages");
     if (!loading.isConnected) return;
@@ -214,7 +220,7 @@ function render() {
   $("h1").hidden = !manage;
   $("#intro").hidden = !intro;
   $("#ready").hidden = uploading || !files.length;
-  $("#upload").hidden = uploading || (!manage && (!intro || !!files.length));
+  $("#upload").hidden = !loaded || uploading || (!manage && (!intro || !!files.length));
   $("#card h2").textContent = files.length ? "Add more documents" : "No documents yet";
   $("#files").hidden = !manage;
   $("footer").hidden = !chat;
@@ -498,7 +504,7 @@ async function showEvidence(source, button) {
   reading = new AbortController();
   const { signal } = reading;
   $("#filename").textContent = source.filename;
-  pages.textContent = "Loading document...";
+  skeleton(pages);
   if (phone.matches) reader.showModal();
   else reader.show();
   try {
@@ -754,6 +760,7 @@ $("footer form").onsubmit = (e) => {
   const body = JSON.stringify({ question: text, conversation_id: current.id });
   answer((receive) => stream("/api/chat", body, receive), text);
 };
+for (const box of [$("#chat-list"), $("#files"), messages]) skeleton(box);
 theme(document.body.dataset.theme);
 try {
   const [docs, saved] = await Promise.all([
@@ -762,6 +769,7 @@ try {
   ]);
   files = docs.documents;
   chats = saved.conversations;
+  messages.replaceChildren();
   listFiles();
   listChats();
   loaded = true;
@@ -769,5 +777,6 @@ try {
   window.onhashchange = navigate;
   navigate();
 } catch (e) {
+  document.querySelectorAll(".skeleton:not([hidden])").forEach((shape) => shape.remove());
   status.textContent = failure(e);
 }

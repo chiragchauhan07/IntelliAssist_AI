@@ -33,6 +33,9 @@ def test_frontend_and_static_assets_are_served() -> None:
 
     assert page.status_code == styles.status_code == script.status_code == 200
     assert 'id="file-input"' in page.text
+    assert 'class="skeleton" role="status"' in page.text
+    assert "prefers-reduced-motion: no-preference" in styles.text
+    assert "skeleton(pages)" in script.text and "skeleton(messages)" in script.text
     assert "--ink: #111" in styles.text
     evidence = styles.text.split("#pages mark {")[1].split("}")[0]
     assert "background: #FFE36E" in evidence and "color: #111111" in evidence

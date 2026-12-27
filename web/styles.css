@@ -319,9 +319,32 @@ footer form:has(input:focus-visible) {
   font-size: 14px;
   padding: 7px 10px;
 }
-.loading {
-  color: var(--muted);
+.skeleton {
+  display: grid;
+  gap: 14px;
+  padding: 12px 0;
 }
+.skeleton i {
+  height: 1em;
+  border-radius: 8px;
+  background: var(--mid);
+}
+.skeleton i:last-child { width: 60%; }
+#account .skeleton i { height: 46px; }
+#account .skeleton i:first-child { width: 32%; height: 26px; }
+#files .skeleton i { height: 54px; }
+#chat-list .skeleton i { margin: 5px 10px; }
+#messages .skeleton i:first-child {
+  justify-self: end;
+  width: 42%;
+  height: 44px;
+  margin-bottom: 32px;
+  border-radius: 20px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton { animation: pulse 1s ease-in-out infinite alternate; }
+}
+@keyframes pulse { to { opacity: .5; } }
 article {
   display: flex;
   align-items: flex-start;

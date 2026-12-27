@@ -17,7 +17,8 @@
   <body class="signed-out">
     <section id="account">
       <h2>IntelliAssist</h2>
-      <form id="auth">
+      <section class="skeleton" role="status" aria-label="Loading"><i></i><i></i><i></i><i></i></section>
+      <form id="auth" hidden>
         <h2 id="auth-title">Log in</h2>
         <label id="name-label" hidden
           >Name<input name="display" maxlength="64" autocomplete="name"
