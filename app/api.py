@@ -29,6 +29,7 @@ from app.retrieval.embedder import FastEmbedder
 from app.storage.db import (
     conversation_exists,
     list_conversations,
+    save_exchange,
 )
 
 router = APIRouter(prefix="/api")
@@ -268,16 +269,27 @@ def clear_history(request: Request, connection: Connection = Depends(get_db)) ->
     )
 
 
+def _check_chat(
+    connection: Connection, user_id: str, conversation_id: UUID | None
+) -> None:
+    if conversation_id and not conversation_exists(
+        connection, user_id, conversation_id
+    ):
+        raise HTTPException(404, "Chat not found.")
+    if not _allow_chat(user_id):
+        raise HTTPException(429, "Chat rate limit reached. Try again shortly.")
+
+
 @router.post("/documents/{document_id}/summary")
 def summarize_document(
     document_id: int,
     body: SummaryRequest,
     request: Request,
+    conversation_id: UUID | None = None,
     connection: Connection = Depends(get_db),
     build_model: Callable[[str], GeminiModel] = Depends(get_model_builder),
 ) -> dict[str, object]:
-    if not _allow_chat(request.state.user_id):
-        raise HTTPException(429, "Request rate limit reached. Try again shortly.")
+    _check_chat(connection, request.state.user_id, conversation_id)
     owned = _owned_document(connection, request.state.user_id, document_id)
     if owned is None:
         raise HTTPException(404, "Document not found.")
@@ -293,18 +305,23 @@ def summarize_document(
         )
     except ModelRateLimitError as error:
         raise HTTPException(429, str(error)) from error
-    return {
-        "document_id": document_id,
-        "filename": filename,
-        "kind": body.kind,
-        "summary": result,
-    }
+    source = {"document_id": document_id, "filename": filename}
+    cid = save_exchange(
+        connection,
+        request.state.user_id,
+        conversation_id,
+        f"Summarize {filename}",
+        result,
+        (source,),
+    )
+    return {**source, "kind": body.kind, "summary": result, "conversation_id": cid}
 
 
 @router.post("/documents/{document_id}/sentiment")
 def document_sentiment(
     document_id: int,
     request: Request,
+    conversation_id: UUID | None = None,
     connection: Connection = Depends(get_db),
     build_model: Callable[[str], GeminiModel] = Depends(get_model_builder),
 ) -> dict[str, object]:
@@ -312,8 +329,7 @@ def document_sentiment(
     if owned is None:
         raise HTTPException(404, "Document not found.")
     filename, pages = owned
-    if not _allow_chat(request.state.user_id):
-        raise HTTPException(429, "Request rate limit reached. Try again shortly.")
+    _check_chat(connection, request.state.user_id, conversation_id)
     try:
         result, partial = analyze_sentiment(
             connection,
@@ -326,12 +342,24 @@ def document_sentiment(
         raise HTTPException(429, str(error)) from error
     except InvalidModelResponse as error:
         raise HTTPException(502, str(error)) from error
-    response = {"document_id": document_id, "filename": filename, **result.model_dump()}
+    source = {"document_id": document_id, "filename": filename}
+    response = {**source, **result.model_dump()}
+    text = f"{result.sentiment}\n{result.tone}"
     if partial:
         response["notice"] = (
             "Only part of the document was analyzed because it exceeded "
             "the analysis limit."
         )
+        text += "\n" + response["notice"]
+    response["conversation_id"] = save_exchange(
+        connection,
+        request.state.user_id,
+        conversation_id,
+        f"What is the tone of {filename}?",
+        text,
+        (source,),
+    )
+    response["text"] = text
     return response
 
 
@@ -347,12 +375,7 @@ def chat(
     question = body.question.strip()
     if not question:
         raise HTTPException(422, "Question cannot be blank.")
-    if body.conversation_id and not conversation_exists(
-        connection, user_id, body.conversation_id
-    ):
-        raise HTTPException(404, "Chat not found.")
-    if not _allow_chat(user_id):
-        raise HTTPException(429, "Chat rate limit reached. Try again shortly.")
+    _check_chat(connection, user_id, body.conversation_id)
 
     def process(emit: Callable) -> None:
         try:

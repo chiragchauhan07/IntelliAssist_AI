@@ -152,14 +152,28 @@ def test_summary_and_sentiment_are_cached_per_document(api) -> None:
     ][0]["id"]
 
     first = client.post(f"/api/documents/{document_id}/summary", json={"kind": "short"})
-    again = client.post(f"/api/documents/{document_id}/summary", json={"kind": "short"})
+    cid = first.json()["conversation_id"]
+    query = "?conversation_id=" + cid
+    again = client.post(
+        f"/api/documents/{document_id}/summary" + query, json={"kind": "short"}
+    )
     detailed = client.post(
         f"/api/documents/{document_id}/summary", json={"kind": "detailed"}
     )
     section_wise = client.post(
         f"/api/documents/{document_id}/summary", json={"kind": "section-wise"}
     )
-    sentiment = client.post(f"/api/documents/{document_id}/sentiment")
+    sentiment = client.post(f"/api/documents/{document_id}/sentiment" + query)
+    messages = client.get(f"/api/conversations/{cid}/messages").json()["messages"]
+    assert [m["content"] for m in messages] == [
+        "Summarize notes.txt",
+        first.json()["summary"],
+        "Summarize notes.txt",
+        again.json()["summary"],
+        "What is the tone of notes.txt?",
+        "neutral\nmatter-of-fact",
+    ]
+    assert all(m["sources"][0]["document_id"] == document_id for m in messages[1::2])
     client.post(f"/api/documents/{document_id}/sentiment")
 
     assert first.json()["summary"] == again.json()["summary"]
@@ -309,6 +323,7 @@ def test_sentiment_invalid_reply_is_a_clear_client_error(api, monkeypatch) -> No
     response = client.post(f"/api/documents/{document_id}/sentiment")
     assert response.status_code == 502
     assert response.json()["error"]["message"] == "The sentiment response was invalid."
+    assert client.get("/api/conversations").json()["conversations"] == []
 
 
 def test_summary_and_sentiment_share_request_limit(api, monkeypatch) -> None:
@@ -619,6 +634,11 @@ def test_conversation_ownership_and_activity(api):
     assert client.get("/api/conversations").json() == {"conversations": []}
     assert client.get(url + "/messages").status_code == 404
     assert client.delete(url).status_code == 404
+    doc = upload_result(upload(client, "own.txt", b"Private notes."))["documents"][0]
+    for action in ("summary", "sentiment"):
+        path = f"/api/documents/{doc['id']}/{action}?conversation_id={first}"
+        assert client.post(path, json={}).status_code == 404
+    assert model.invoke_calls == 0
     response = client.post(
         "/api/chat", json={"question": "hi", "conversation_id": first}
     )

@@ -174,7 +174,7 @@ async function openChat(id) {
     loading.remove();
     for (const m of data.messages) {
       if (m.role === "user") user(m.content);
-      else answer(() => ({ text: m.content, sources: m.sources }), true);
+      else answer(() => ({ text: m.content, sources: m.sources }));
     }
     view.loading = false;
     render();
@@ -433,20 +433,21 @@ async function act(file, action) {
   }
   history.pushState(null, "", chatPath(current.id));
   const summary = action === "Summarize";
-  await answer(async (content) => {
-    content.textContent = summary ? "Preparing summary..." : "Checking tone...";
-    const data = await requestJson(url + (summary ? "/summary" : "/sentiment"), {
+  const text = summary ? "Summarize " + file.filename : "What is the tone of " + file.filename + "?";
+  user(text);
+  const query = current.id ? "?conversation_id=" + current.id : "";
+  await answer(async () => {
+    const data = await requestJson(url + (summary ? "/summary" : "/sentiment") + query, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: summary ? "{}" : undefined,
     });
     return {
-      text: summary
-        ? data.summary
-        : [data.sentiment, data.tone, data.notice].filter(Boolean).join("\n"),
-      sources: [file],
+      conversation_id: data.conversation_id,
+      text: summary ? data.summary : data.text,
+      sources: [{ document_id: file.id, filename: file.filename }],
     };
-  });
+  }, text);
 }
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -619,7 +620,7 @@ function user(text) {
 function bottom() {
   $("main").scrollTop = $("main").scrollHeight;
 }
-async function answer(work, history = false) {
+async function answer(work, prompt) {
   const view = current;
   const article = element("article"),
     head = element("div", "head"),
@@ -676,7 +677,7 @@ async function answer(work, history = false) {
       frame ??= requestAnimationFrame(flush);
     }
   }
-  if (!history) {
+  if (prompt) {
     pending.add(view);
     listChats();
     render();
@@ -684,10 +685,17 @@ async function answer(work, history = false) {
     bottom();
   }
   try {
-    const result = work(content, receive);
-    const response = history ? result : await result;
+    const result = work(receive);
+    const response = prompt ? await result : result;
+    if (prompt) {
+      view.id = response.conversation_id;
+      view.title ??= [...prompt].slice(0, 80).join("");
+      chats = [view, ...chats.filter((chat) => chat !== view)];
+      if (current === view && location.hash === "#/chat")
+        history.replaceState(null, "", chatPath(view.id));
+    }
     const { text, sources } = normalizeCitations(response.text, response.sources);
-    const follow = !history && following();
+    const follow = prompt && following();
     renderFormattedText(content, text, sources);
     stop?.();
     head.replaceChildren(element("div", "face"));
@@ -710,7 +718,7 @@ async function answer(work, history = false) {
     content.textContent = failure(e);
   } finally {
     cancelAnimationFrame(frame);
-    if (!history) {
+    if (prompt) {
       pending.delete(view);
       listChats();
       render();
@@ -743,17 +751,8 @@ $("footer form").onsubmit = (e) => {
     question.focus();
     return;
   }
-  const view = current;
-  answer(async (_, receive) => {
-    const body = JSON.stringify({ question: text, conversation_id: view.id });
-    const result = await stream("/api/chat", body, receive);
-    view.id = result.conversation_id;
-    view.title ??= [...text].slice(0, 80).join("");
-    chats = [view, ...chats.filter((chat) => chat !== view)];
-    if (current === view && location.hash === "#/chat")
-      history.replaceState(null, "", chatPath(view.id));
-    return result;
-  });
+  const body = JSON.stringify({ question: text, conversation_id: current.id });
+  answer((receive) => stream("/api/chat", body, receive), text);
 };
 theme(document.body.dataset.theme);
 try {
