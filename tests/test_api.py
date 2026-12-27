@@ -112,6 +112,8 @@ def test_auth_required_and_public_config(monkeypatch) -> None:
         }
         assert "set-cookie" not in config.headers
         assert client.get("/api/documents").status_code == 401
+        assert client.get("/api/gemini-key").status_code == 401
+        assert client.post("/api/gemini-key/reveal").status_code == 401
         assert (
             client.get(
                 "/api/conversations", headers={"Authorization": "Bearer invalid"}
@@ -671,3 +673,102 @@ def test_zip_quota_and_ocr_events(api, monkeypatch):
     ] == ["a.png"] * 2
     saved = client.get(f"/api/documents/{results[0]['id']}/content").json()
     assert saved["pages"][0]["text"] == "OCR content"
+
+
+def test_personal_keys_are_private(api, connection, monkeypatch):
+    from unittest.mock import Mock
+
+    from app.storage import keys
+
+    client, _, model, _ = api
+    app.dependency_overrides.pop(get_model_builder)
+    monkeypatch.setattr(keys.settings, "key_encryption_secret", "12" * 32)
+    google = Mock()
+    google.getresponse.return_value.status = 200
+    monkeypatch.setattr(keys, "HTTPSConnection", lambda *a, **kw: google)
+    used = []
+
+    def build(name, key):
+        used.append(key)
+        return model
+
+    monkeypatch.setattr("app.api.GeminiModel", build)
+    monkeypatch.setattr("app.api.model_client", lambda name: build(name, "shared"))
+    url = "/api/gemini-key"
+    other = {"X-Test-User": OTHER}
+    assert client.put(url, json={"key": "mine", "user_id": OTHER}).status_code == 422
+    assert client.put(url, json={"key": "mine"}).status_code == 204
+    assert client.get(url).json() == {"configured": True}
+    assert client.get(url, headers=other).json() == {"configured": False}
+    reveal = url + "/reveal"
+    assert client.post(reveal, headers=other).status_code == 404
+    assert client.put(url, headers=other, json={"key": "theirs"}).status_code == 204
+    assert client.put(url, json={"key": "replacement"}).status_code == 204
+    response = client.post(reveal)
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"key": "replacement"}
+    assert client.post(reveal, headers=other, json={"user_id": OWNER}).json() == {
+        "key": "theirs"
+    }
+    ciphertext = connection.execute(
+        "SELECT encrypted_key FROM gemini_keys WHERE user_id=%s", (OWNER,)
+    ).fetchone()[0]
+    assert b"replacement" not in ciphertext
+    google.getresponse.return_value.status = 403
+    rejected = client.put(url, json={"key": "rejected-secret"})
+    assert rejected.status_code == 422 and "rejected-secret" not in rejected.text
+    for headers in ({}, other):
+        client.post(
+            "/api/documents", headers=headers, files={"files": ("a.txt", b"Blue sky.")}
+        )
+        client.post(
+            "/api/chat", headers=headers, json={"question": "What color is the sky?"}
+        )
+    assert used == ["replacement", "theirs"]
+    assert client.delete(url, headers=other).status_code == 204
+    assert client.post(reveal, headers=other).status_code == 404
+    assert keys.load_key(connection, OWNER) == "replacement"
+    client.post("/api/chat", headers=other, json={"question": "What color is the sky?"})
+    assert used[-1] == "shared"
+    connection.execute("INSERT INTO gemini_keys VALUES (%s,%s)", (OTHER, ciphertext))
+    assert (
+        client.post("/api/chat", headers=other, json={"question": "sky?"}).status_code
+        == 503
+    )
+
+
+def test_quota_errors(api, monkeypatch):
+    client, _, model, _ = api
+
+    class Limited(Exception):
+        code = 429
+
+    def fail(*args):
+        raise Limited("sensitive")
+
+    for method in ("invoke", "structured", "stream"):
+        monkeypatch.setattr(model, method, fail)
+    doc = upload_result(upload(client, "a.txt", b"Blue sky."))["documents"][0]["id"]
+    for action in ("summary", "sentiment"):
+        response = client.post(f"/api/documents/{doc}/{action}", json={})
+        assert response.status_code == 429
+        assert response.json()["error"]["code"] == "gemini_quota"
+
+    def ask():
+        response = client.post("/api/chat", json={"question": "What color is the sky?"})
+        assert "sensitive" not in response.text
+        return upload_events(response)[-1][1]["code"]
+
+    assert ask() == "gemini_quota"
+    app.dependency_overrides.pop(get_model_builder)
+    monkeypatch.setattr("app.api.keys.load_key", lambda db, user: "private")
+    monkeypatch.setattr("app.api.GeminiModel", lambda name, key: model)
+    assert ask() == "personal_quota"
+    Limited.code = 403
+    assert ask() == "personal_invalid"
+    Limited.code = 503
+    assert ask() == "gemini_error"
+    response = client.post(f"/api/documents/{doc}/summary", json={})
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "gemini_error"
+    assert not client.get("/api/conversations").json()["conversations"]

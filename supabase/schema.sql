@@ -63,3 +63,9 @@ alter table chunks enable row level security;
 alter table messages enable row level security;
 alter table conversations enable row level security;
 alter table document_insights enable row level security;
+
+create table gemini_keys (
+    user_id uuid primary key references auth.users(id) on delete cascade,
+    encrypted_key bytea not null
+);
+alter table gemini_keys enable row level security;

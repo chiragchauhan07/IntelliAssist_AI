@@ -82,24 +82,25 @@ const navIcons = [
 ];
 document.querySelectorAll("nav a").forEach((a, i) => a.prepend(icon(navIcons[i])));
 const settings = $("#settings"),
-  notice = $("#settings output");
+  profileForm = $("#profile-form"),
+  notice = $("#profile-form output");
 picker($("#settings fieldset"), profile().avatar_id);
 function identity() {
   const { name, avatar_id } = profile();
   $("#identity span").textContent = name;
-  settings.elements.display.value = name;
+  profileForm.elements.display.value = name;
   for (const img of document.querySelectorAll(".person")) img.src = avatar(avatar_id);
 }
 identity();
-settings.onsubmit = async (e) => {
+profileForm.onsubmit = async (e) => {
   e.preventDefault();
-  const name = settings.elements.display.value.trim();
+  const name = profileForm.elements.display.value.trim();
   if (!name) {
     notice.textContent = "Enter your name.";
     return;
   }
   try {
-    await updateProfile({ name, avatar_id: Number(settings.elements.avatar.value) });
+    await updateProfile({ name, avatar_id: Number(profileForm.elements.avatar.value) });
     identity();
     notice.textContent = "Changes saved.";
   } catch {
@@ -107,6 +108,99 @@ settings.onsubmit = async (e) => {
   }
 };
 const dialog = $("main dialog");
+const keyForm = $("#key-form"),
+  keyInput = $("#key-form input"),
+  keyNotice = $("#key-form output"),
+  keyEye = $("#key-eye"),
+  keyTick = $("#key-tick"),
+  keySave = $('#key-form [type="submit"]'),
+  removeKey = $("#remove-key"),
+  steps = $("#key-steps").content;
+$("#key-form details").append(steps.cloneNode(true));
+
+keyEye.append($("#eye svg").cloneNode(true));
+keyTick.append(icon(paths.check));
+let reveal;
+
+function hideKey() {
+  reveal?.abort();
+  keyInput.type = "password";
+  keyInput.value = "";
+  keyEye.setAttribute("aria-label", "Show saved key");
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && keyInput.readOnly) hideKey();
+});
+window.addEventListener("pagehide", hideKey);
+
+keyEye.onclick = async () => {
+  if (keyInput.type === "text") return hideKey();
+  reveal?.abort();
+  reveal = new AbortController();
+  const { signal } = reveal;
+  keyNotice.textContent = "";
+  try {
+    const data = await requestJson("/api/gemini-key/reveal", { method: "POST", signal });
+    if (signal.aborted) return;
+    keyInput.value = data.key;
+    keyInput.type = "text";
+    keyEye.setAttribute("aria-label", "Hide saved key");
+  } catch (error) {
+    if (!signal.aborted) keyNotice.textContent = failure(error);
+  }
+};
+
+function keyMode(saved) {
+  hideKey();
+  keyInput.readOnly = saved;
+  keyInput.placeholder = saved ? "\u2022".repeat(16) : "Paste your Gemini API key";
+  keyEye.hidden = !saved;
+  keySave.textContent = saved ? "Replace key" : "Save key";
+}
+
+async function updateKey(method) {
+  if (keyInput.disabled) return;
+  keyNotice.textContent = "";
+  for (const field of keyForm.elements) field.disabled = true;
+  try {
+    const options = { method, cache: "no-store" };
+    if (method === "PUT") {
+      options.headers = { "Content-Type": "application/json" };
+      options.body = JSON.stringify({ key: keyInput.value.trim() });
+    }
+    hideKey();
+    const data = await requestJson("/api/gemini-key", options);
+    const active = method === "GET" ? data.configured : method === "PUT";
+    removeKey.hidden = !active;
+    keyMode(active);
+    $("#key-status").textContent = active
+      ? "Using your personal key."
+      : "Using IntelliAssist's free key.";
+    if (method === "PUT" && !settings.hidden) {
+      keyEye.hidden = true;
+      keyTick.hidden = false;
+      setTimeout(() => {
+        keyTick.hidden = true;
+        keyEye.hidden = !keyInput.readOnly;
+      }, 950);
+    }
+  } catch (error) {
+    keyNotice.textContent = failure(error);
+  } finally {
+    for (const field of keyForm.elements) field.disabled = false;
+  }
+}
+keyForm.onsubmit = (e) => {
+  e.preventDefault();
+  if (keyInput.readOnly) {
+    keyMode(false);
+    keyInput.focus();
+    return;
+  }
+  updateKey("PUT");
+};
+removeKey.onclick = () => updateKey("DELETE");
+
 function confirmDelete(title, path, done) {
   $("#confirm-title").textContent = title + "?";
   dialog.returnValue = "";
@@ -123,7 +217,8 @@ function confirmDelete(title, path, done) {
 }
 for (const button of settings.querySelectorAll("[data-clear]")) {
   button.onclick = () =>
-    confirmDelete(button.textContent, button.dataset.clear, () => location.reload());
+    confirmDelete(button.dataset.clear === "workspace" ? "Delete all documents and chats" : button.textContent,
+      button.dataset.clear, () => location.reload());
 }
 
 const chatPath = (id) => (id ? "#/chat/" + id : "#/chat");
@@ -219,12 +314,13 @@ function render() {
   settings.hidden = chat || manage;
   progress.hidden = !manage;
   const intro = chat && !current.loading && !messages.childElementCount;
-  $("h1").hidden = !manage;
+  $("#documents").hidden = !manage && !(intro && loaded && !files.length);
+  $("#documents").classList.toggle("workspace", manage);
   $("#intro").hidden = !intro;
   $("#ready").hidden = uploading || !files.length;
-  $("#upload").hidden = !loaded || uploading || (!manage && (!intro || !!files.length));
-  $("#card h2").textContent = files.length ? "Add more documents" : "No documents yet";
-  $("#files").hidden = !manage;
+  $("#upload").hidden = !loaded || uploading;
+  $("#card h2").textContent = manage ? "Drop files here" : "No documents yet";
+  $("#library").hidden = !manage || (loaded && !files.length);
   $("footer").hidden = !chat;
   messages.hidden = !chat;
   for (const a of document.querySelectorAll("nav a")) {
@@ -244,6 +340,8 @@ function render() {
   updateSend();
 }
 function navigate() {
+  hideKey();
+  if (location.hash === "#/settings") updateKey("GET");
   closeEvidence(false);
   if (location.hash === "#/documents" || location.hash === "#/settings") {
     render();
@@ -336,7 +434,8 @@ async function stream(url, body, onEvent) {
     for (const block of blocks) {
       const { event, data } = parseSse(block);
       if (event === "final") return data;
-      if (event === "error") throw Error(data.message || data.text);
+      if (event === "error")
+        throw Object.assign(Error(data.message || data.text), { code: data.code });
       onEvent(event, data);
     }
   }
@@ -395,23 +494,25 @@ document.ondrop = (e) => {
 function listFiles() {
   const list = $("#files");
   list.replaceChildren();
+  $("#file-count").textContent = files.length + " of 5";
   for (const file of files) {
-    const row = element("div", "row"),
-      name = element("div", "", file.filename);
+    const entry = element("div", "file-entry"),
+      row = element("div", "row"),
+      name = element("div", "file-name", file.filename),
+      actions = element("div", "actions");
     name.append(element("small", "", "Ready"));
-    row.append(name);
+    row.append(icon(paths.file), name, actions);
     for (const action of ["Summarize", "Tone", "Remove"]) {
       const b = element("button", "", action);
       b.onclick = () => act(file, action);
-      row.append(b);
+      actions.append(b);
     }
-    list.append(row);
-    if (file.trace) list.append(file.trace);
-  }
-  if (files.length) {
-    const link = element("a", "", "Start asking");
-    link.href = "#/chat";
-    list.append(link);
+    entry.append(row);
+    if (file.trace) {
+      file.trace.querySelector("summary").textContent = "Processing details";
+      entry.append(file.trace);
+    }
+    list.append(entry);
   }
 }
 async function act(file, action) {
@@ -471,6 +572,7 @@ async function requestJson(url, options = {}) {
   if (!response.ok) {
     throw Object.assign(new Error(data.error?.message || "The request failed. Please try again."), {
       status: response.status,
+      code: data.error?.code,
     });
   }
   return data;
@@ -727,6 +829,12 @@ async function answer(work, prompt) {
     state("error");
     content.classList.add("error");
     content.textContent = failure(e);
+    if (e.code?.startsWith("gemini_") || e.code?.startsWith("personal_")) {
+      const link = element("button", "key-link", "Open Settings");
+      link.onclick = () => { location.hash = "#/settings"; };
+      content.append(steps.cloneNode(true), link);
+      if (view === current) bottom();
+    }
   } finally {
     cancelAnimationFrame(frame);
     if (prompt) {

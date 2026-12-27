@@ -48,6 +48,10 @@ class TemporaryError(Exception):
     pass
 
 
+class GeminiError(Exception):
+    """A provider failure after any model fallback."""
+
+
 def run_model(
     build: Callable[[str], GeminiModel],
     call: Callable[[GeminiModel], Iterator[T]],
@@ -56,7 +60,10 @@ def run_model(
 ) -> Iterator[tuple[str, T]]:
     label = "Rewrite follow-up" if operation == "rewrite" else "Generate answer"
 
+    limited = False
+
     def attempt(name: str) -> Iterator[tuple[str, T]]:
+        nonlocal limited
         with step(operation, label, model=name, fallback=name == FALLBACK_MODEL):
             try:
                 for value in call(build(name)):
@@ -70,6 +77,12 @@ def run_model(
                     code = code or getattr(
                         getattr(cause, "response", None), "status_code", None
                     )
+                    if code == 429:
+                        limited = True
+                    if code in (401, 403) or (
+                        code == 400 and "api key" in str(cause).lower()
+                    ):
+                        raise GeminiError("invalid") from None
                     if (
                         code in (429, 500, 503, 504)
                         or isinstance(cause, TimeoutError)
@@ -78,14 +91,18 @@ def run_model(
                         raise TemporaryError(code) from error
                 raise
 
-    if start == FALLBACK_MODEL:
-        yield from attempt(start)
-        return
-
     def fallback(_: str) -> Iterator[tuple[str, T]]:
         yield from attempt(FALLBACK_MODEL)
 
     chain = RunnableLambda(attempt).with_fallbacks(
         [RunnableLambda(fallback)], exceptions_to_handle=(TemporaryError,)
     )
-    yield from chain.stream(start)
+    try:
+        if start == FALLBACK_MODEL:
+            yield from attempt(start)
+        else:
+            yield from chain.stream(start)
+    except Exception:
+        if limited:
+            raise GeminiError("quota") from None
+        raise

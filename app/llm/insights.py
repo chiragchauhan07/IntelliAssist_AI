@@ -5,7 +5,7 @@ from typing import Literal
 from psycopg import Connection
 from pydantic import BaseModel
 
-from app.llm.gemini import GeminiModel, TemporaryError, run_model
+from app.llm.gemini import GeminiError, GeminiModel, TemporaryError, run_model
 
 SummaryKind = Literal["short", "detailed", "section-wise"]
 MAX_INSIGHT_CHARS = 200_000
@@ -21,10 +21,6 @@ class Sentiment(BaseModel):
 
 
 class InvalidModelResponse(ValueError):
-    pass
-
-
-class ModelRateLimitError(RuntimeError):
     pass
 
 
@@ -56,13 +52,9 @@ def _save(
 def _insight(build: Callable, call: Callable):
     try:
         ((_, result),) = run_model(build, lambda model: iter([call(model)]))
-        return result
-    except TemporaryError as error:
-        if error.args == (429,):
-            raise ModelRateLimitError(
-                "Gemini is rate limited. Please retry shortly."
-            ) from error
-        raise
+    except TemporaryError:
+        raise GeminiError("unavailable") from None
+    return result
 
 
 def summarize(
@@ -108,7 +100,7 @@ def analyze_sentiment(
         result = _insight(
             build_model, lambda model: model.structured(prompt, Sentiment)
         )
-    except ModelRateLimitError:
+    except GeminiError:
         raise
     except Exception as error:
         raise InvalidModelResponse("The sentiment response was invalid.") from error

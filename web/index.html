@@ -26,14 +26,16 @@
         <label>Email<input name="email" type="email" required autocomplete="email" /></label>
         <div id="password-field">
           <label for="password">Password</label>
-          <input id="password" name="password" type="password" required autocomplete="current-password" />
-          <button id="eye" type="button" aria-label="Show password">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
-              <path d="M2 12Q12 -3 22 12Q12 27 2 12Z" />
-              <circle cx="12" cy="12" r="3" />
-              <path d="M3 3L21 21" />
-            </svg>
-          </button>
+          <div class="secret-field">
+            <input id="password" name="password" type="password" required autocomplete="current-password" />
+            <button id="eye" type="button" aria-label="Show password">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                <path d="M2 12Q12 -3 22 12Q12 27 2 12Z" />
+                <circle cx="12" cy="12" r="3" />
+                <path d="M3 3L21 21" />
+              </svg>
+            </button>
+          </div>
         </div>
         <fieldset id="avatars" hidden><legend>Choose an avatar</legend></fieldset>
         <p id="auth-error" role="alert"></p>
@@ -64,16 +66,63 @@
     </header>
     <input hidden multiple type="file" id="file-input" accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.csv,.html,.png,.jpg,.jpeg,.webp,.tiff,.tif,.zip" />
     <main>
-      <form id="settings" hidden>
+      <template id="key-steps">
+        <ol>
+          <li>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a> and sign in.</li>
+          <li>Select Create API key and choose or create your Google Cloud project.</li>
+          <li>Copy the key, paste it in Settings and select Save key.</li>
+        </ol>
+      </template>
+      <section id="settings" class="workspace" hidden>
         <h2>Settings</h2>
-        <label>Name<input name="display" maxlength="64" autocomplete="name" required /></label>
-        <fieldset><legend>Choose an avatar</legend></fieldset>
-        <button type="submit">Save changes</button>
-        <output aria-live="polite"></output>
-        <h2>Account data</h2>
-        <button type="button" data-clear="conversations">Delete all chats</button>
-        <button type="button" data-clear="workspace">Delete all my documents and chat</button>
-      </form>
+        <form id="profile-form">
+          <div>
+            <h3>Profile</h3>
+            <p>Choose how you appear in your workspace.</p>
+          </div>
+          <div class="controls">
+            <label>Display name<input name="display" maxlength="64" autocomplete="name" required /></label>
+            <fieldset><legend>Avatar</legend></fieldset>
+            <div class="actions">
+              <output aria-live="polite"></output>
+              <button type="submit">Save changes</button>
+            </div>
+          </div>
+        </form>
+        <form id="key-form" autocomplete="off">
+          <div>
+            <h3>Gemini API key</h3>
+            <p>Your key is encrypted and used only for this account. Google may charge your project for usage.</p>
+            <details><summary>How to get a key</summary></details>
+          </div>
+          <div class="controls">
+            <div>
+              <label for="personal-key">Personal API key</label>
+              <div class="secret-field">
+                <input id="personal-key" type="password" required maxlength="256" autocomplete="off" />
+                <button type="button" id="key-eye" aria-label="Show saved key" hidden></button>
+                <span id="key-tick" role="img" aria-label="Key saved" hidden></span>
+              </div>
+            </div>
+            <p id="key-status" role="status"></p>
+            <output aria-live="polite"></output>
+            <div class="actions">
+              <button type="button" id="remove-key" hidden>Remove key</button>
+              <button type="submit">Save key</button>
+            </div>
+          </div>
+        </form>
+        <section>
+          <div>
+            <h3>Account data</h3>
+            <p>Deleted data cannot be recovered.</p>
+          </div>
+          <div class="controls">
+            <div class="data-row"><span>Chat history</span><button data-clear="conversations">Delete all chats</button></div>
+            <div class="data-row"><span>Documents and chats</span><button data-clear="workspace">Clear workspace</button></div>
+          </div>
+        </section>
+      </section>
       <dialog aria-labelledby="confirm-title">
         <form method="dialog">
           <h2 id="confirm-title"></h2>
@@ -86,22 +135,31 @@
         <div id="orb" aria-hidden="true"></div>
         <h2 id="ready">Your documents are ready. Ask away.</h2>
       </section>
-      <h1 hidden>Documents</h1>
-      <section id="upload">
-        <div id="card">
-          <div id="tiles" aria-hidden="true"></div>
-          <h2>No documents yet</h2>
-          <p>Upload a document to start asking questions.</p>
-          <button class="picker">Upload document</button>
-        </div>
-        <small>PDF, DOCX, PPTX, XLSX, TXT, MD, CSV, HTML, PNG, JPG, WEBP, TIFF or ZIP · 10 MB each · Up to 5 documents</small>
-        <small
-          >Extracted text is stored in your account and sent to Google's Gemini. Do not upload
-          confidential files.</small
-        >
+      <section id="documents" hidden>
+        <h1>Documents</h1>
+        <section id="upload">
+          <div id="card">
+            <div id="tiles" aria-hidden="true"></div>
+            <h2>No documents yet</h2>
+            <p>Upload a document to start asking questions.</p>
+            <button class="picker">Upload document</button>
+          </div>
+          <div id="upload-guide">
+            <h3>Upload files</h3>
+            <small>PDF, DOCX, PPTX, XLSX, TXT, MD, CSV, HTML, PNG, JPG, WEBP, TIFF or ZIP</small>
+            <small>10 MB per file &middot; Up to 5 documents</small>
+            <small>Extracted text is stored in your account and sent to Google's Gemini. Do not upload confidential files.</small>
+          </div>
+        </section>
+        <section id="progress" aria-live="polite"></section>
+        <section id="library">
+          <div class="data-row">
+            <h3>Your documents <span id="file-count"></span></h3>
+            <a href="#/chat">Start asking</a>
+          </div>
+          <div id="files"></div>
+        </section>
       </section>
-      <section id="progress" aria-live="polite"></section>
-      <section id="files"></section>
       <section id="messages" role="log"></section>
     </main>
     <p id="status" role="alert"></p>

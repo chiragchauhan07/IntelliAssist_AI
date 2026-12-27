@@ -27,7 +27,7 @@ the saved offsets in the extracted text.
    [schema.sql](supabase/schema.sql) once in a new project's SQL editor.
    Enable email sign-in and configure [Google sign-in](https://supabase.com/docs/guides/auth/social-login/auth-google).
    Allow `http://127.0.0.1:8793/` in Supabase Auth redirect URLs.
-2. Copy `.env.example` to `.env` and fill in the four values below. Keep
+2. Copy `.env.example` to `.env` and fill in the five values below. Keep
    `.env` out of Git.
 3. From the repository root, run these commands with Docker Desktop running.
    The build downloads the English OCR tools and MiniLM model.
@@ -42,9 +42,19 @@ Open [the local app](http://127.0.0.1:8793/).
 | Variable | Value |
 |---|---|
 | `GEMINI_API_KEY` | Server-side Gemini API key |
+| `KEY_ENCRYPTION_SECRET` | A random 32-byte secret encoded as 64 hex characters |
 | `SUPABASE_URL` | Supabase project URL |
 | `SUPABASE_PUBLISHABLE_KEY` | Browser-safe publishable key |
 | `DATABASE_URL` | Postgres session pooler URI, port 5432, with a URL-encoded password |
+
+Generate the encryption secret once with Python's `secrets.token_hex(32)`.
+Keep it private and backed up. Changing it makes saved keys unreadable.
+
+Users can add a [Gemini key](https://aistudio.google.com/apikey) in Settings.
+The server checks access to the primary model and encrypts the key with
+AES-GCM bound to the signed-in user ID. It decrypts the key when building
+that user's Gemini client. Removing the key restores shared access. Personal
+usage counts against the user's Google project and may incur charges.
 
 For development without Docker, use Python 3.12 in a virtual environment
 and install Tesseract with English data on your PATH. Run

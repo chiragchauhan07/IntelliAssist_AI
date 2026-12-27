@@ -5,7 +5,7 @@ from uuid import UUID
 
 from psycopg import Connection
 
-from app.llm.gemini import PRIMARY_MODEL, GeminiModel, run_model
+from app.llm.gemini import PRIMARY_MODEL, GeminiError, GeminiModel, run_model
 from app.llm.intent import Intent, classify_intent
 from app.llm.overview import answer_overview
 from app.llm.sources import public_sources
@@ -132,6 +132,8 @@ class AnswerService:
                     "rewrite",
                 )
                 search_query = rewritten.strip() or question
+            except GeminiError:
+                raise
             except Exception:
                 yield AnswerEvent(
                     "error", "I couldn't prepare that follow-up question."
@@ -169,6 +171,8 @@ class AnswerService:
                 start=model_name,
             ):
                 yield AnswerEvent("token", text)
+        except GeminiError:
+            raise
         except Exception:
             yield AnswerEvent(
                 "error", "Gemini is temporarily unavailable. Please retry."

@@ -9,10 +9,11 @@ from fastapi.staticfiles import StaticFiles
 from psycopg_pool import ConnectionPool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import get_embedder, router
+from app.api import get_embedder, key_problem, router
 from app.auth import authenticate
 from app.config import settings
 from app.ingest.extract import IngestionError
+from app.llm.gemini import GeminiError
 
 
 @asynccontextmanager
@@ -89,4 +90,12 @@ async def unexpected_error(_: Request, __: Exception) -> JSONResponse:
             }
         },
         status_code=500,
+    )
+
+
+@app.exception_handler(GeminiError)
+async def key_error(request: Request, error: GeminiError) -> JSONResponse:
+    return JSONResponse(
+        {"error": key_problem(request, error)},
+        status_code=429 if str(error) == "quota" else 502,
     )

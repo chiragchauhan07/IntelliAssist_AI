@@ -46,7 +46,7 @@ function screen() {
   fields.display.required = profile;
   fields.display.value = current?.user_metadata.name || "";
   for (const field of [fields.email, fields.password]) {
-    field.disabled = field.parentElement.hidden = !!current;
+    field.disabled = field.closest("label, #password-field").hidden = !!current;
   }
   fields.password.value = "";
   showPassword(false);

@@ -3,6 +3,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     gemini_api_key: str = ""
+    key_encryption_secret: str = ""
     supabase_url: str = ""
     supabase_publishable_key: str = ""
     database_url: str = ""

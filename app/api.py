@@ -7,18 +7,17 @@ from threading import Lock
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg import Connection
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 from app.config import settings
 from app.ingest.archive import MAX_FILE_SIZE, expand
 from app.ingest.extract import NUMBERED, IngestionError, validate_file
 from app.ingest.service import MAX_DOCUMENTS, delete_document, ingest_document
-from app.llm.gemini import GeminiModel
+from app.llm.gemini import GeminiError, GeminiModel
 from app.llm.insights import (
     InvalidModelResponse,
-    ModelRateLimitError,
     SummaryKind,
     analyze_sentiment,
     summarize,
@@ -26,6 +25,7 @@ from app.llm.insights import (
 from app.llm.service import AnswerService
 from app.progress import select_file, step, stream_events
 from app.retrieval.embedder import FastEmbedder
+from app.storage import keys
 from app.storage.db import (
     conversation_exists,
     list_conversations,
@@ -60,13 +60,89 @@ def model_client(name: str) -> GeminiModel:
     return GeminiModel(name, settings.gemini_api_key)
 
 
-def get_model_builder() -> Callable[[str], GeminiModel]:
-    return model_client
-
-
 def get_db(request: Request) -> Iterator[Connection]:
     with request.app.state.pool.connection() as connection:
         yield connection
+
+
+class PersonalKey(BaseModel, extra="forbid"):
+    key: SecretStr = Field(min_length=1, max_length=256)
+
+
+@router.get("/gemini-key")
+def key_status(
+    request: Request, connection: Connection = Depends(get_db)
+) -> dict[str, bool]:
+    row = connection.execute(
+        "SELECT 1 FROM gemini_keys WHERE user_id=%s", (request.state.user_id,)
+    ).fetchone()
+    return {"configured": bool(row)}
+
+
+@router.post("/gemini-key/reveal")
+def reveal_key(
+    request: Request, connection: Connection = Depends(get_db)
+) -> JSONResponse:
+    key = keys.load_key(connection, request.state.user_id)
+    if not key:
+        raise HTTPException(404, "No personal key is saved.")
+    return JSONResponse({"key": key}, headers={"Cache-Control": "no-store"})
+
+
+@router.put("/gemini-key", status_code=204)
+def set_key(
+    body: PersonalKey, request: Request, connection: Connection = Depends(get_db)
+) -> None:
+    key = body.key.get_secret_value().strip()
+    keys.check_key(key)
+    keys.save_key(connection, request.state.user_id, key)
+
+
+@router.delete("/gemini-key", status_code=204)
+def remove_key(request: Request, connection: Connection = Depends(get_db)) -> None:
+    connection.execute(
+        "DELETE FROM gemini_keys WHERE user_id=%s", (request.state.user_id,)
+    )
+
+
+def get_model_builder(
+    request: Request, connection: Connection = Depends(get_db)
+) -> Callable[[str], GeminiModel]:
+    key = keys.load_key(connection, request.state.user_id)
+    request.state.personal_key = bool(key)
+    if key:
+        return lambda name: GeminiModel(name, key)
+    return model_client
+
+
+def key_problem(request: Request, error: GeminiError) -> dict[str, str]:
+    personal = getattr(request.state, "personal_key", False)
+    if str(error) == "unavailable":
+        return dict(
+            code="gemini_error", message="Gemini is unavailable. Try again later."
+        )
+    if str(error) == "quota":
+        if personal:
+            return dict(
+                code="personal_quota",
+                message="Your Gemini project reached its limit."
+                " Try later or check your key in Settings.",
+            )
+        return dict(
+            code="gemini_quota",
+            message="IntelliAssist's free Gemini limit has been reached."
+            " Try later or add your own API key.",
+        )
+    if personal:
+        return dict(
+            code="personal_invalid",
+            message="Google rejected your key. Replace or remove it in Settings.",
+        )
+    return dict(
+        code="gemini_invalid",
+        message="IntelliAssist's Gemini key is unavailable."
+        " Try later or add your own API key.",
+    )
 
 
 def _allow_chat(user_id: str) -> bool:
@@ -294,17 +370,14 @@ def summarize_document(
     if owned is None:
         raise HTTPException(404, "Document not found.")
     filename, pages = owned
-    try:
-        result = summarize(
-            connection,
-            request.state.user_id,
-            document_id,
-            "\n\n".join(text for _, text in pages),
-            body.kind,
-            build_model,
-        )
-    except ModelRateLimitError as error:
-        raise HTTPException(429, str(error)) from error
+    result = summarize(
+        connection,
+        request.state.user_id,
+        document_id,
+        "\n\n".join(text for _, text in pages),
+        body.kind,
+        build_model,
+    )
     source = {"document_id": document_id, "filename": filename}
     cid = save_exchange(
         connection,
@@ -338,8 +411,6 @@ def document_sentiment(
             "\n\n".join(page for _, page in pages),
             build_model,
         )
-    except ModelRateLimitError as error:
-        raise HTTPException(429, str(error)) from error
     except InvalidModelResponse as error:
         raise HTTPException(502, str(error)) from error
     source = {"document_id": document_id, "filename": filename}
@@ -390,10 +461,12 @@ def chat(
                             sources=event.sources,
                         ),
                     )
+                elif event.event == "error":
+                    emit("error", dict(code="gemini_error", message=event.text))
                 else:
                     emit(event.event, dict(text=event.text))
-        except ModelRateLimitError as error:
-            emit("error", dict(message=str(error)))
+        except GeminiError as error:
+            emit("error", key_problem(request, error))
         except Exception:
             emit(
                 "error",

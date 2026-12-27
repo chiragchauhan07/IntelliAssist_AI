@@ -1,3 +1,5 @@
+from unittest.mock import Mock
+
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -11,8 +13,10 @@ def test_startup_preloads_embeddings_and_reuses_gemini(monkeypatch):
     monkeypatch.setattr("app.api.GeminiModel", lambda name, key: object())
     with TestClient(app):
         assert loads == ["loaded"]
-        build = get_model_builder()
-        assert build("first") is get_model_builder()("first")
+        db = Mock()
+        db.execute.return_value.fetchone.return_value = None
+        build = get_model_builder(Mock(), db)
+        assert build("first") is get_model_builder(Mock(), db)("first")
         assert build("first") is not build("second")
     model_client.cache_clear()
 
@@ -33,6 +37,9 @@ def test_frontend_and_static_assets_are_served() -> None:
 
     assert page.status_code == styles.status_code == script.status_code == 200
     assert 'id="file-input"' in page.text
+    assert 'id="upload-guide"' in page.text
+    assert 'id="file-count"' in page.text
+    assert 'href="#/chat">Start asking' in page.text
     assert 'class="skeleton" role="status"' in page.text
     assert "prefers-reduced-motion: no-preference" in styles.text
     assert "skeleton(pages)" in script.text and "skeleton(messages)" in script.text
