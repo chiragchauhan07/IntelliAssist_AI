@@ -7,7 +7,7 @@ from threading import Lock
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from psycopg import Connection
 from pydantic import BaseModel, Field, SecretStr
 
@@ -77,16 +77,6 @@ def key_status(
         "SELECT 1 FROM gemini_keys WHERE user_id=%s", (request.state.user_id,)
     ).fetchone()
     return {"configured": bool(row)}
-
-
-@router.post("/gemini-key/reveal")
-def reveal_key(
-    request: Request, connection: Connection = Depends(get_db)
-) -> JSONResponse:
-    key = keys.load_key(connection, request.state.user_id)
-    if not key:
-        raise HTTPException(404, "No personal key is saved.")
-    return JSONResponse({"key": key}, headers={"Cache-Control": "no-store"})
 
 
 @router.put("/gemini-key", status_code=204)

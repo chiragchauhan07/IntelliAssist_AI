@@ -113,7 +113,6 @@ def test_auth_required_and_public_config(monkeypatch) -> None:
         assert "set-cookie" not in config.headers
         assert client.get("/api/documents").status_code == 401
         assert client.get("/api/gemini-key").status_code == 401
-        assert client.post("/api/gemini-key/reveal").status_code == 401
         assert (
             client.get(
                 "/api/conversations", headers={"Authorization": "Bearer invalid"}
@@ -704,12 +703,9 @@ def test_personal_keys_are_private(api, connection, monkeypatch):
     assert client.post(reveal, headers=other).status_code == 404
     assert client.put(url, headers=other, json={"key": "theirs"}).status_code == 204
     assert client.put(url, json={"key": "replacement"}).status_code == 204
-    response = client.post(reveal)
-    assert response.headers["cache-control"] == "no-store"
-    assert response.json() == {"key": "replacement"}
-    assert client.post(reveal, headers=other, json={"user_id": OWNER}).json() == {
-        "key": "theirs"
-    }
+    assert client.post(reveal).status_code == 404
+    assert client.get(url).json() == {"configured": True}
+    assert client.get(url, headers=other).json() == {"configured": True}
     ciphertext = connection.execute(
         "SELECT encrypted_key FROM gemini_keys WHERE user_id=%s", (OWNER,)
     ).fetchone()[0]

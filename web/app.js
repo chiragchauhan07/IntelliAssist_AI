@@ -120,41 +120,25 @@ $("#key-form details").append(steps.cloneNode(true));
 
 keyEye.append($("#eye svg").cloneNode(true));
 keyTick.append(icon(paths.check));
-let reveal;
 
-function hideKey() {
-  reveal?.abort();
-  keyInput.type = "password";
-  keyInput.value = "";
-  keyEye.setAttribute("aria-label", "Show saved key");
+function showKey(show) {
+  keyInput.type = show ? "text" : "password";
+  keyEye.setAttribute("aria-label", show ? "Hide typed key" : "Show typed key");
 }
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden && keyInput.readOnly) hideKey();
-});
-window.addEventListener("pagehide", hideKey);
+keyEye.onclick = () => showKey(keyInput.type === "password");
 
-keyEye.onclick = async () => {
-  if (keyInput.type === "text") return hideKey();
-  reveal?.abort();
-  reveal = new AbortController();
-  const { signal } = reveal;
-  keyNotice.textContent = "";
-  try {
-    const data = await requestJson("/api/gemini-key/reveal", { method: "POST", signal });
-    if (signal.aborted) return;
-    keyInput.value = data.key;
-    keyInput.type = "text";
-    keyEye.setAttribute("aria-label", "Hide saved key");
-  } catch (error) {
-    if (!signal.aborted) keyNotice.textContent = failure(error);
-  }
-};
+function clearKey() {
+  showKey(false);
+  keyInput.value = "";
+}
+window.addEventListener("pagehide", clearKey);
 
 function keyMode(saved) {
-  hideKey();
+  clearKey();
   keyInput.readOnly = saved;
-  keyInput.placeholder = saved ? "\u2022".repeat(16) : "Paste your Gemini API key";
-  keyEye.hidden = !saved;
+  keyInput.placeholder = saved ? "Key saved" : "Paste your Gemini API key";
+  keyEye.hidden = saved;
+  keyTick.hidden = true;
   keySave.textContent = saved ? "Replace key" : "Save key";
 }
 
@@ -168,7 +152,7 @@ async function updateKey(method) {
       options.headers = { "Content-Type": "application/json" };
       options.body = JSON.stringify({ key: keyInput.value.trim() });
     }
-    hideKey();
+    clearKey();
     const data = await requestJson("/api/gemini-key", options);
     const active = method === "GET" ? data.configured : method === "PUT";
     removeKey.hidden = !active;
@@ -177,11 +161,9 @@ async function updateKey(method) {
       ? "Using your personal key."
       : "Using IntelliAssist's free key.";
     if (method === "PUT" && !settings.hidden) {
-      keyEye.hidden = true;
       keyTick.hidden = false;
       setTimeout(() => {
         keyTick.hidden = true;
-        keyEye.hidden = !keyInput.readOnly;
       }, 950);
     }
   } catch (error) {
@@ -340,7 +322,7 @@ function render() {
   updateSend();
 }
 function navigate() {
-  hideKey();
+  clearKey();
   if (location.hash === "#/settings") updateKey("GET");
   closeEvidence(false);
   if (location.hash === "#/documents" || location.hash === "#/settings") {

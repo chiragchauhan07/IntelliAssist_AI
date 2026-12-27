@@ -836,7 +836,6 @@ main:has(.workspace:not([hidden])) {
 #settings #key-status { margin-top: -10px; }
 #settings #key-form output { color: var(--error); }
 #personal-key::placeholder { color: var(--muted); opacity: 1; }
-#personal-key:read-only::placeholder { color: var(--ink); letter-spacing: 2px; }
 @media (max-width: 960px) {
   #settings > :is(form, section), .workspace #upload {
     grid-template-columns: minmax(0, 1fr);
