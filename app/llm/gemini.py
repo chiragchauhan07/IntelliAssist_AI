@@ -1,6 +1,7 @@
 from collections.abc import Callable, Iterator
 from typing import TypeVar
 
+from langchain_core.runnables import RunnableLambda
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel
 
@@ -25,7 +26,6 @@ def _text_content(content: object) -> str:
 
 class GeminiModel:
     def __init__(self, model_name: str, api_key: str) -> None:
-        self.model_name = model_name
         self.chat = ChatGoogleGenerativeAI(
             model=model_name, api_key=api_key, timeout=25, max_retries=0
         )
@@ -44,37 +44,48 @@ class GeminiModel:
                 yield text
 
 
-def _retryable(error: Exception) -> bool:
-    for value in (error, error.__cause__, error.__context__):
-        if value is None:
-            continue
-        code = getattr(value, "status_code", None) or getattr(value, "code", None)
-        response = getattr(value, "response", None)
-        code = code or getattr(response, "status_code", None)
-        if code in (429, 500, 503, 504) or isinstance(value, TimeoutError):
-            return True
-        if "timeout" in type(value).__name__.lower():
-            return True
-    return False
+class TemporaryError(Exception):
+    pass
 
 
-def with_fallback(
-    build_model: Callable[[str], GeminiModel],
+def run_model(
+    build: Callable[[str], GeminiModel],
     call: Callable[[GeminiModel], Iterator[T]],
-    visible_text: Callable[[], bool] = lambda: False,
-    start_model: str = PRIMARY_MODEL,
-    allow_fallback: bool = True,
     operation: str = "generation",
+    start: str = PRIMARY_MODEL,
 ) -> Iterator[tuple[str, T]]:
-    names = [start_model]
-    if allow_fallback and start_model != FALLBACK_MODEL:
-        names.append(FALLBACK_MODEL)
-    for name in names:
-        try:
-            label = "Rewrite follow-up" if operation == "rewrite" else "Generate answer"
-            with step(operation, label, model=name, fallback=name == FALLBACK_MODEL):
-                yield from ((name, item) for item in call(build_model(name)))
-            return
-        except Exception as error:
-            if name == FALLBACK_MODEL or visible_text() or not _retryable(error):
+    label = "Rewrite follow-up" if operation == "rewrite" else "Generate answer"
+
+    def attempt(name: str) -> Iterator[tuple[str, T]]:
+        with step(operation, label, model=name, fallback=name == FALLBACK_MODEL):
+            try:
+                for value in call(build(name)):
+                    yield name, value
+            except Exception as error:
+                # LangChain selects by exception type, while Gemini reports HTTP codes.
+                for cause in (error, error.__cause__, error.__context__):
+                    code = getattr(cause, "status_code", None) or getattr(
+                        cause, "code", None
+                    )
+                    code = code or getattr(
+                        getattr(cause, "response", None), "status_code", None
+                    )
+                    if (
+                        code in (429, 500, 503, 504)
+                        or isinstance(cause, TimeoutError)
+                        or "timeout" in type(cause).__name__.lower()
+                    ):
+                        raise TemporaryError(code) from error
                 raise
+
+    if start == FALLBACK_MODEL:
+        yield from attempt(start)
+        return
+
+    def fallback(_: str) -> Iterator[tuple[str, T]]:
+        yield from attempt(FALLBACK_MODEL)
+
+    chain = RunnableLambda(attempt).with_fallbacks(
+        [RunnableLambda(fallback)], exceptions_to_handle=(TemporaryError,)
+    )
+    yield from chain.stream(start)

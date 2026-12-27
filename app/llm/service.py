@@ -1,11 +1,11 @@
 import re
 from collections.abc import Callable, Iterator
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from uuid import UUID
 
 from psycopg import Connection
 
-from app.llm.gemini import FALLBACK_MODEL, PRIMARY_MODEL, GeminiModel, with_fallback
+from app.llm.gemini import PRIMARY_MODEL, GeminiModel, run_model
 from app.llm.intent import Intent, classify_intent
 from app.llm.overview import answer_overview
 from app.llm.sources import public_sources
@@ -22,56 +22,39 @@ class AnswerEvent:
     event: str
     text: str = ""
     sources: tuple[dict[str, object], ...] = ()
-    retrieval: tuple[dict[str, object], ...] = ()
     model: str | None = None
     intent: str | None = None
     conversation_id: UUID | None = None
 
 
-def _clean_citations(
-    text: str, valid_labels: set[str], final: bool = False
-) -> tuple[str, str]:
-    pending = ""
-    start = text.rfind("[")
-    if (
-        not final
-        and start >= 0
-        and "]" not in text[start:]
-        and re.fullmatch(r"\[S\d*(?:\s*,\s*S\d*)*", text[start:])
-    ):
-        text, pending = text[:start], text[start:]
-    citation = re.compile(r"\[(S\d+(?:\s*,\s*S\d+)*)\]")
-    clean = citation.sub(
-        lambda match: "".join(
-            f"[{label}]"
-            for label in re.findall(r"S\d+", match[1])
-            if f"[{label}]" in valid_labels
+CITATION = re.compile(r"\[(S\d+(?:\s*,\s*S\d+)*)\]")
+
+
+def _clean_citations(text: str, count: int) -> str:
+    valid = {f"S{i}" for i in range(1, count + 1)}
+    return CITATION.sub(
+        lambda m: "".join(
+            f"[{key}]" for key in re.findall(r"S\d+", m[1]) if key in valid
         ),
         text,
     )
-    return clean, pending
 
 
-def _renumber_citations(
-    text: str, sources: tuple[dict[str, object], ...]
-) -> tuple[str, tuple[dict[str, object], ...]]:
-    source_by_label = {source["label"]: source for source in sources}
-    labels: list[str] = []
-
-    def replace(match: re.Match[str]) -> str:
-        label = match[0]
-        if label not in source_by_label:
-            return label
-        if label not in labels:
-            labels.append(label)
-        return f"[S{labels.index(label) + 1}]"
-
-    normalized = re.sub(r"\[S\d+\]", replace, text)
-    normalized_sources = tuple(
-        {**source_by_label[label], "label": f"[S{index + 1}]"}
-        for index, label in enumerate(labels)
-    )
-    return normalized, normalized_sources
+def _preview(parts: list[str], stream: Iterator[str]) -> Iterator[str]:
+    parts.clear()
+    pending = ""
+    for part in stream:
+        parts.append(part)
+        text = pending + part
+        start = text.rfind("[")
+        pending = ""
+        if start >= 0 and re.fullmatch(r"\[(?:S[\dS,\s]*)?", text[start:]):
+            text, pending = text[:start], text[start:]
+        visible = CITATION.sub("", text)
+        if visible:
+            yield visible
+    if pending:
+        yield pending
 
 
 class AnswerService:
@@ -139,23 +122,16 @@ class AnswerService:
             )
             return
         model_name = PRIMARY_MODEL
-        fallback_used = False
         search_query = question
         if history:
             prompt = self._rewrite_prompt(history, question)
             try:
-                rewritten = list(
-                    with_fallback(
-                        self.build_model,
-                        lambda model: iter((model.invoke(prompt),)),
-                        lambda: False,
-                        operation="rewrite",
-                    )
+                ((model_name, rewritten),) = run_model(
+                    self.build_model,
+                    lambda model: iter([model.invoke(prompt)]),
+                    "rewrite",
                 )
-                if rewritten:
-                    model_name, search_query = rewritten[-1]
-                    search_query = search_query.strip() or question
-                    fallback_used = model_name == FALLBACK_MODEL
+                search_query = rewritten.strip() or question
             except Exception:
                 yield AnswerEvent(
                     "error", "I couldn't prepare that follow-up question."
@@ -170,32 +146,15 @@ class AnswerService:
             )
             return
 
-        labels = {f"[S{number}]" for number in range(1, len(results) + 1)}
         prompt = self._answer_prompt(question, search_query, results)
         parts: list[str] = []
-        pending = ""
-        visible_text = False
-
-        def stream(model: GeminiModel) -> Iterator[str]:
-            yield from model.stream(prompt)
-
         try:
-            for attempt_model, part in with_fallback(
+            for model_name, text in run_model(
                 self.build_model,
-                stream,
-                lambda: visible_text,
-                model_name,
-                not fallback_used,
+                lambda model: _preview(parts, model.stream(prompt)),
+                start=model_name,
             ):
-                if attempt_model != model_name:
-                    parts.clear()
-                    pending = ""
-                    model_name = attempt_model
-                parts.append(part)
-                cleaned, pending = _clean_citations(pending + part, labels)
-                if cleaned:
-                    visible_text = True
-                    yield AnswerEvent("token", cleaned)
+                yield AnswerEvent("token", text)
         except Exception:
             yield AnswerEvent(
                 "error", "Gemini is temporarily unavailable. Please retry."
@@ -203,12 +162,7 @@ class AnswerService:
             return
 
         with step("citations", "Check citations") as info:
-            cleaned, _ = _clean_citations("".join(parts), labels, final=True)
-            tail, _ = _clean_citations(pending, labels, final=True)
-            if tail:
-                visible_text = True
-                yield AnswerEvent("token", tail)
-            answer = cleaned.strip()
+            answer = _clean_citations("".join(parts), len(results)).strip()
             if not answer:
                 yield AnswerEvent(
                     "error", "Gemini returned an empty answer. Please retry."
@@ -223,7 +177,6 @@ class AnswerService:
                     self._cited_sources(answer, results),
                 )
             )
-            answer, sources = _renumber_citations(answer, sources)
             if answer.startswith(NOT_FOUND):
                 answer = NOT_FOUND
             info["sources"] = len(sources)
@@ -231,7 +184,6 @@ class AnswerService:
             "final",
             answer,
             sources,
-            tuple(asdict(result) for result in results),
             model_name,
             intent,
         )
@@ -273,15 +225,17 @@ class AnswerService:
         answer: str, results: list[RetrievalResult]
     ) -> tuple[dict[str, object], ...]:
         numbers = dict.fromkeys(re.findall(r"\[S(\d+)\]", answer))
-        return tuple(
-            {
-                "label": f"[S{number}]",
-                "document_id": results[int(number) - 1].document_id,
-                "page_number": results[int(number) - 1].page_number,
-                "start_offset": results[int(number) - 1].start_offset,
-                "end_offset": results[int(number) - 1].end_offset,
-                "text": results[int(number) - 1].text,
-            }
-            for number in numbers
-            if int(number) <= len(results)
-        )
+        sources = []
+        for number in numbers:
+            result = results[int(number) - 1]
+            sources.append(
+                dict(
+                    label=f"[S{number}]",
+                    document_id=result.document_id,
+                    page_number=result.page_number,
+                    start_offset=result.start_offset,
+                    end_offset=result.end_offset,
+                    text=result.text,
+                )
+            )
+        return tuple(sources)

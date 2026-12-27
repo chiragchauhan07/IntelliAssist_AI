@@ -13,7 +13,7 @@ from app.llm.service import (
     NOT_FOUND,
     AnswerService,
     _clean_citations,
-    _renumber_citations,
+    _preview,
 )
 from app.retrieval.search import retrieve
 from app.storage.db import list_conversations, recent_messages, save_exchange
@@ -87,7 +87,7 @@ def test_streams_answer_and_returns_only_valid_cited_sources(connection) -> None
     assert final.text == "Water the orchid when the soil is dry [S1]."
     assert [source["label"] for source in final.sources] == ["[S1]"]
     assert final.model == PRIMARY_MODEL
-    assert final.retrieval[0]["semantic_rank"] == 1
+    assert retrieve(connection, OWNER, "orchid", service.embedder)[0].semantic_rank == 1
     assert recent_messages(connection, OWNER, final.conversation_id) == [
         ("user", "How should I care for an orchid?"),
         ("assistant", final.text),
@@ -257,27 +257,14 @@ def test_grouped_citations_expand_and_keep_only_valid_labels(connection) -> None
 
 
 def test_citation_cleaner_handles_grouped_partial_stream() -> None:
-    valid = {"[S1]", "[S2]"}
-
-    first, pending = _clean_citations("Evidence [S1, S", valid)
-    second, pending = _clean_citations(pending + "2, S9]", valid)
-
-    assert first == "Evidence "
-    assert second == "[S1][S2]"
-    assert pending == ""
+    parts = []
+    stream = iter(["Evidence [", "S1, S", "2, S9]", " end"])
+    assert "".join(_preview(parts, stream)) == "Evidence  end"
+    assert _clean_citations("".join(parts), 2) == "Evidence [S1][S2] end"
 
 
-def test_citations_are_numbered_by_appearance_order() -> None:
-    sources = (
-        {"label": "[S3]", "document_id": 3},
-        {"label": "[S1]", "document_id": 1},
-    )
-
-    text, normalized = _renumber_citations("First [S3], then [S1].", sources)
-
-    assert text == "First [S1], then [S2]."
-    assert [source["document_id"] for source in normalized] == [3, 1]
-    assert [source["label"] for source in normalized] == ["[S1]", "[S2]"]
+def test_server_keeps_original_passage_labels():
+    assert _clean_citations("First [S3], then [S1].", 3) == "First [S3], then [S1]."
 
 
 def test_retrieval_returns_only_four_after_fusion(connection) -> None:

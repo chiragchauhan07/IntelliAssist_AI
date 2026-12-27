@@ -10,16 +10,21 @@ def public_sources(
     user_id: str,
     sources: tuple[dict[str, object], ...],
 ) -> tuple[dict[str, object], ...]:
+    if not sources:
+        return ()
+    names = dict(
+        connection.execute(
+            "SELECT id,filename FROM documents WHERE user_id=%s AND id=ANY(%s)",
+            (user_id, [s["document_id"] for s in sources]),
+        ).fetchall()
+    )
     public = []
     for source in sources:
-        row = connection.execute(
-            "SELECT filename FROM documents WHERE id = %s AND user_id = %s",
-            (source["document_id"], user_id),
-        ).fetchone()
-        if row is None:
+        filename = names.get(source["document_id"])
+        if filename is None:
             continue
-        result = {**source, "filename": row[0]}
-        if PurePath(row[0]).suffix.lower() not in NUMBERED:
+        result = {**source, "filename": filename}
+        if PurePath(filename).suffix.lower() not in NUMBERED:
             result.pop("page_number", None)
         public.append(result)
     return tuple(public)

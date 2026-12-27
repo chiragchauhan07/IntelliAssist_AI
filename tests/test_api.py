@@ -222,7 +222,8 @@ def test_overview_chat_summarizes_every_owned_document_without_retrieval(api) ->
 
     assert "one.txt:" in data["text"]
     assert "two.txt:" in data["text"]
-    assert data["retrieval"] == []
+    assert set(data) == {"text", "sources", "conversation_id"}
+    assert "semantic" not in [d.get("step") for _, d in upload_events(response)]
     assert model.invoke_calls == 2
 
 
@@ -236,7 +237,8 @@ def test_topic_summary_uses_normal_retrieval(api) -> None:
     final = response.text.split("event: final\ndata: ", 1)[1].split("\n\n", 1)[0]
     data = json.loads(final)
 
-    assert data["retrieval"]
+    assert set(data) == {"text", "sources", "conversation_id"}
+    assert "semantic" in [d.get("step") for _, d in upload_events(response)]
     assert data["sources"][0]["filename"] == "refund.txt"
     assert model.stream_calls == 1
 
@@ -351,9 +353,10 @@ def test_history_keeps_sources_and_marks_deleted_document(api) -> None:
     assert before[0]["filename"] == "source.txt"
     assert before[0]["available"] is True
     page = client.get(f"/api/documents/{document_id}/content").json()["pages"][0]
+    assert set(page) == {"text"}
     source = before[0]
     assert source["document_id"] == document_id
-    assert page["text"][source["start_offset"]:source["end_offset"]] == source["text"]
+    assert page["text"][source["start_offset"] : source["end_offset"]] == source["text"]
     assert "page_number" not in source
 
     client.delete(f"/api/documents/{document_id}")

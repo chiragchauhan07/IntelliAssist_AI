@@ -1,4 +1,4 @@
-import { locationLabel, normalizeCitations, splitPassage } from "./passage.js";
+import { copyText, locationLabel, normalizeCitations, splitPassage } from "./passage.js";
 import { api, avatar, picker, profile, updateProfile } from "./auth.js";
 import { createLiveOrb, dots } from "./orbs.js";
 
@@ -85,8 +85,10 @@ const settings = $("#settings"),
   notice = $("#settings output");
 picker($("#settings fieldset"), profile().avatar_id);
 function identity() {
-  $("#identity span").textContent = settings.elements.display.value = profile().name;
-  document.querySelectorAll(".person").forEach((img) => (img.src = avatar(profile().avatar_id)));
+  const { name, avatar_id } = profile();
+  $("#identity span").textContent = name;
+  settings.elements.display.value = name;
+  for (const img of document.querySelectorAll(".person")) img.src = avatar(avatar_id);
 }
 identity();
 settings.onsubmit = async (e) => {
@@ -158,7 +160,8 @@ async function openChat(id) {
   const view = chats.find((chat) => chat.id === id) || { id };
   current = view;
   messages.replaceChildren(...(view.nodes || []));
-  question.value = status.textContent = "";
+  question.value = "";
+  status.textContent = "";
   view.loading = !!id && !view.nodes;
   listChats();
   render();
@@ -227,9 +230,9 @@ function render() {
   }
   question.disabled = !loaded || current.loading || pending.has(current) || uploading;
   fileInput.disabled = !!pending.size || uploading || !loaded || current.loading;
-  document
-    .querySelectorAll(".picker,.row button,[data-clear]")
-    .forEach((b) => (b.disabled = fileInput.disabled));
+  for (const button of document.querySelectorAll(".picker,.row button,[data-clear]")) {
+    button.disabled = fileInput.disabled;
+  }
   updateSend();
 }
 function navigate() {
@@ -533,7 +536,9 @@ function appendInline(parent, text, sources) {
   for (const match of text.matchAll(inline)) {
     parent.append(document.createTextNode(text.slice(start, match.index)));
     if (match[1] !== undefined) {
-      parent.append(element("strong", "", match[1]));
+      const strong = element("strong");
+      appendInline(strong, match[1], sources);
+      parent.append(strong);
     } else {
       const label = `[S${match[2]}]`;
       const source = sourceMap.get(label);
@@ -554,10 +559,8 @@ function appendInline(parent, text, sources) {
 }
 
 function renderFormattedText(container, text, sources = []) {
-  ({ text, sources } = normalizeCitations(text, sources));
   container.replaceChildren();
   const blocks = text
-    .replace(/(\[S\d+\])(?:[ \t]*\1)+/g, "$1")
     .trim()
     .split(/\n\s*\n/)
     .filter(Boolean);
@@ -579,9 +582,7 @@ function renderFormattedText(container, text, sources = []) {
     const sourceList = element("div", "source-list");
     sourceList.append(element("p", "", "Sources"));
     const list = element("ol");
-    for (const source of new Map(
-      sources.map((s) => [s.label ?? s.document_id ?? s.id, s]),
-    ).values()) {
+    for (const source of sources) {
       const detail = source.page_number
         ? `${source.filename}, ${locationLabel(source.filename).toLowerCase()} ${source.page_number}`
         : source.filename;
@@ -589,7 +590,6 @@ function renderFormattedText(container, text, sources = []) {
       const button = element("button", "", detail + (source.available === false ? " (removed)" : ""));
       button.onclick = () => showEvidence(source, button);
       item.append(button);
-      if (source.label) item.value = Number(source.label.slice(2, -1));
       button.dataset.source = source.document_id ?? source.id;
       list.append(item);
     }
@@ -685,7 +685,8 @@ async function answer(work, history = false) {
   }
   try {
     const result = work(content, receive);
-    const { text, sources } = history ? result : await result;
+    const response = history ? result : await result;
+    const { text, sources } = normalizeCitations(response.text, response.sources);
     const follow = !history && following();
     renderFormattedText(content, text, sources);
     stop?.();
@@ -695,7 +696,7 @@ async function answer(work, history = false) {
     copy.append(icon(paths.copy));
     copy.onclick = async () => {
       try {
-        await navigator.clipboard.writeText(text);
+        await navigator.clipboard.writeText(copyText(text));
         copy.replaceChildren(icon(paths.check));
       } catch {
         status.textContent = "Copy failed. Select the answer and copy it manually.";

@@ -90,19 +90,15 @@ def _user_documents(connection: Connection, user_id: str) -> list[tuple[int, str
 def _owned_document(
     connection: Connection, user_id: str, document_id: int
 ) -> tuple[str, list[tuple[int, str]]] | None:
-    document = connection.execute(
-        "SELECT filename FROM documents WHERE id = %s AND user_id = %s",
-        (document_id, user_id),
-    ).fetchone()
-    if document is None:
-        return None
-    pages = connection.execute(
-        "SELECT page_number, page_text FROM pages WHERE document_id = %s AND "
-        "user_id = %s "
-        "ORDER BY page_number",
-        (document_id, user_id),
+    rows = connection.execute(
+        """SELECT d.filename,p.page_number,p.page_text
+           FROM documents d JOIN pages p ON d.user_id=p.user_id AND d.id=p.document_id
+           WHERE d.user_id=%s AND d.id=%s ORDER BY p.page_number""",
+        (user_id, document_id),
     ).fetchall()
-    return document[0], pages
+    if not rows:
+        return None
+    return rows[0][0], [(number, text) for _, number, text in rows]
 
 
 @router.post("/documents")
@@ -204,11 +200,6 @@ def document_content(
     if owned is None:
         raise HTTPException(404, "Document not found.")
     filename, pages = owned
-    chunks = connection.execute(
-        "SELECT page_number, start_offset, end_offset FROM chunks "
-        "WHERE document_id = %s AND user_id = %s ORDER BY page_number, start_offset",
-        (document_id, request.state.user_id),
-    ).fetchall()
     numbered = PurePath(filename).suffix.lower() in NUMBERED
     return {
         "id": document_id,
@@ -217,11 +208,6 @@ def document_content(
             {
                 **({"page_number": number} if numbered else {}),
                 "text": text,
-                "chunks": [
-                    {"start_offset": start, "end_offset": end}
-                    for page, start, end in chunks
-                    if page == number
-                ],
             }
             for number, text in pages
         ],
@@ -379,8 +365,6 @@ def chat(
                             conversation_id=str(event.conversation_id),
                             text=event.text,
                             sources=event.sources,
-                            retrieval=event.retrieval,
-                            model=event.model,
                         ),
                     )
                 else:

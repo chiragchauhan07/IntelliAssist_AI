@@ -27,6 +27,13 @@ class RetrievalResult:
     fused_rank: int
 
 
+def _ranks(scores: np.ndarray) -> np.ndarray:
+    order = (-scores).argsort(kind="stable")
+    ranks = np.empty_like(order)
+    ranks[order] = np.arange(1, len(scores) + 1)
+    return ranks
+
+
 def retrieve(
     connection: Connection,
     user_id: str,
@@ -46,49 +53,36 @@ def retrieve(
     if not rows:
         return []
 
-    chunk_ids = range(len(rows))
     texts = [row[5] for row in rows]
     with step(
         "keyword", "Keyword search", library="scikit-learn TF-IDF", chunks=len(rows)
     ) as info:
         vectorizer = TfidfVectorizer(stop_words="english")
         document_vectors = vectorizer.fit_transform(texts)
-        query_vector_tfidf = vectorizer.transform([query])
-        lexical_scores = (document_vectors @ query_vector_tfidf.T).toarray().ravel()
-        tfidf_by_id = dict(zip(chunk_ids, lexical_scores, strict=True))
-        tfidf_order = sorted(chunk_ids, key=tfidf_by_id.get, reverse=True)
-
-        info["score"] = float(max(lexical_scores))
+        keywords = (
+            (document_vectors @ vectorizer.transform([query]).T).toarray().ravel()
+        )
+        info["score"] = float(keywords.max())
     with step("semantic", "Semantic search", library="FAISS", chunks=len(rows)) as info:
         vectors = np.asarray([row[0] for row in rows], dtype=np.float32)
         index = faiss.IndexFlatIP(vectors.shape[1])
         index.add(vectors)
         query_vector = np.asarray(embedder.embed([query]), dtype=np.float32).copy()
         faiss.normalize_L2(query_vector)
-        semantic_scores, semantic_ids = index.search(query_vector, len(rows))
-        semantic_by_id = {
-            int(chunk_id): float(score)
-            for chunk_id, score in zip(semantic_ids[0], semantic_scores[0], strict=True)
-            if chunk_id >= 0
-        }
-        semantic_order = sorted(chunk_ids, key=semantic_by_id.get, reverse=True)
-        info["score"] = max(semantic_by_id.values())
+        scores, ids = index.search(query_vector, len(rows))
+        semantic = np.empty(len(rows), dtype=np.float32)
+        semantic[ids[0]] = scores[0]
+        info["score"] = float(semantic.max())
     with step(
         "fusion",
         "Combine rankings",
         method="Reciprocal rank fusion",
         count=min(len(rows), MAX_RETRIEVAL_RESULTS),
     ):
-        semantic_ranks = {
-            chunk_id: rank for rank, chunk_id in enumerate(semantic_order, 1)
-        }
-        tfidf_ranks = {chunk_id: rank for rank, chunk_id in enumerate(tfidf_order, 1)}
-        rrf_scores = {
-            chunk_id: 1 / (60 + semantic_ranks[chunk_id])
-            + 1 / (60 + tfidf_ranks[chunk_id])
-            for chunk_id in chunk_ids
-        }
-        fused_order = sorted(chunk_ids, key=rrf_scores.get, reverse=True)
+        semantic_ranks = _ranks(semantic)
+        keyword_ranks = _ranks(keywords)
+        fusion = 1 / (60 + semantic_ranks) + 1 / (60 + keyword_ranks)
+        top = (-fusion).argsort(kind="stable")[:MAX_RETRIEVAL_RESULTS]
     with step(
         "relevance",
         "Check relevance",
@@ -96,24 +90,20 @@ def retrieve(
         keyword_threshold=tfidf_threshold,
     ) as info:
         info["passed"] = bool(
-            max(semantic_by_id.values()) >= semantic_threshold
-            or max(lexical_scores) >= tfidf_threshold
+            float(semantic.max()) >= semantic_threshold
+            or float(keywords.max()) >= tfidf_threshold
         )
         if not info["passed"]:
             return []
 
     return [
         RetrievalResult(
-            document_id=rows[chunk_id][1],
-            page_number=rows[chunk_id][2],
-            start_offset=rows[chunk_id][3],
-            end_offset=rows[chunk_id][4],
-            text=texts[chunk_id],
-            semantic_score=semantic_by_id[chunk_id],
-            tfidf_score=float(tfidf_by_id[chunk_id]),
-            semantic_rank=semantic_ranks[chunk_id],
-            tfidf_rank=tfidf_ranks[chunk_id],
+            *rows[i][1:],
+            semantic_score=float(semantic[i]),
+            tfidf_score=float(keywords[i]),
+            semantic_rank=int(semantic_ranks[i]),
+            tfidf_rank=int(keyword_ranks[i]),
             fused_rank=rank,
         )
-        for rank, chunk_id in enumerate(fused_order[:MAX_RETRIEVAL_RESULTS], 1)
+        for rank, i in enumerate(top, 1)
     ]

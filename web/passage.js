@@ -7,22 +7,26 @@ export function splitPassage(text, { start_offset: start, end_offset: end, text:
 }
 
 export function normalizeCitations(text, sources) {
-  const sourceByLabel = new Map(sources.map((source) => [source.label, source]));
-  const labels = [];
-  const normalized = text.replace(/\[S(\d+)\]/g, (match, number) => {
-    const oldLabel = `[S${number}]`;
-    if (!sourceByLabel.has(oldLabel)) return match;
-    if (!labels.includes(oldLabel)) labels.push(oldLabel);
-    return `[S${labels.indexOf(oldLabel) + 1}]`;
+  const ordered = [];
+  const numbers = new Map();
+  const normalized = text.replace(/\[S\d+\]/g, (label) => {
+    const source = sources.find((item) => item.label === label);
+    if (!source) return label;
+    if (!numbers.has(label)) {
+      const number = ordered.length + 1;
+      numbers.set(label, number);
+      ordered.push({ ...source, label: `[S${number}]` });
+    }
+    return `[S${numbers.get(label)}]`;
   });
-  if (!labels.length) return { text: normalized, sources };
   return {
-    text: normalized,
-    sources: labels.map((oldLabel, index) => ({
-      ...sourceByLabel.get(oldLabel),
-      label: `[S${index + 1}]`,
-    })),
+    text: normalized.replace(/(\[S\d+\])(?:[ \t]*\1)+/g, "$1"),
+    sources: ordered.length ? ordered : sources,
   };
+}
+
+export function copyText(text) {
+  return text.replace(/\[S(\d+)\]/g, "[$1]");
 }
 
 export function locationLabel(filename) {

@@ -4,7 +4,6 @@ from psycopg import Connection
 
 from app.llm.gemini import GeminiModel
 from app.llm.insights import summarize
-from app.llm.sources import public_sources
 
 
 def answer_overview(
@@ -13,27 +12,24 @@ def answer_overview(
     build_model: Callable[[str], GeminiModel],
 ) -> tuple[str, tuple[dict[str, object], ...]]:
     documents = connection.execute(
-        "SELECT id, filename FROM documents WHERE user_id = %s ORDER BY id",
+        """SELECT d.id, d.filename,
+                  string_agg(p.page_text, E'\\n\\n' ORDER BY p.page_number)
+           FROM documents d JOIN pages p ON p.document_id=d.id AND p.user_id=d.user_id
+           WHERE d.user_id=%s GROUP BY d.user_id,d.id ORDER BY d.id""",
         (user_id,),
     ).fetchall()
     summaries = []
     sources = []
-    for document_id, filename in documents:
-        pages = connection.execute(
-            "SELECT page_text FROM pages WHERE document_id = %s AND user_id=%s ORDER "
-            "BY page_number",
-            (document_id, user_id),
-        ).fetchall()
+    for document_id, filename, text in documents:
         summary = summarize(
             connection,
             user_id,
             document_id,
-            "\n\n".join(page for (page,) in pages),
+            text,
             "short",
             build_model,
         )
         summaries.append(f"{filename}: {summary}")
-        sources.append({"document_id": document_id})
+        sources.append({"document_id": document_id, "filename": filename})
     answer = "\n\n".join(summaries) or "I couldn't find that in your documents."
-    public = public_sources(connection, user_id, tuple(sources))
-    return answer, public
+    return answer, tuple(sources)
