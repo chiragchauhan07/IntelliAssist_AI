@@ -157,8 +157,15 @@ $("#google").onclick = async () => {
   });
   if (error) errorBox.textContent = message(error);
 };
+const placeholder = $("#account .skeleton");
+placeholder.hidden = ["#/login", "#/signup"].includes(location.hash);
+form.hidden = !placeholder.hidden;
+const loading = setTimeout(() => {
+  placeholder.hidden = true;
+  form.hidden = false;
+  errorBox.textContent = "Sign-in is taking longer than usual. Check your connection and refresh.";
+}, 10000);
 try {
-  $("#google").disabled = $("#submit-auth").disabled = true;
   picker($("#avatars"));
   screen();
   const { url, publishableKey } = await (await fetch("/api/config")).json();
@@ -169,6 +176,7 @@ try {
   const {
     data: { session },
   } = await client.auth.getSession();
+  errorBox.textContent = "";
   const cancelled =
     sessionStorage.getItem("google") ||
     location.search.includes("error=") ||
@@ -190,6 +198,7 @@ try {
 } catch {
   errorBox.textContent = "Could not load sign-in. Check your connection and refresh.";
 } finally {
-  $("#account .skeleton").hidden = true;
+  clearTimeout(loading);
+  placeholder.hidden = true;
   form.hidden = false;
 }

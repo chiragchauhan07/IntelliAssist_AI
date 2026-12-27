@@ -17,8 +17,8 @@
   <body class="signed-out">
     <section id="account">
       <h2>IntelliAssist</h2>
-      <section class="skeleton" role="status" aria-label="Loading"><i></i><i></i><i></i><i></i></section>
-      <form id="auth" hidden>
+      <section class="skeleton" role="status" aria-label="Loading" hidden><i></i><i></i><i></i><i></i></section>
+      <form id="auth">
         <h2 id="auth-title">Log in</h2>
         <label id="name-label" hidden
           >Name<input name="display" maxlength="64" autocomplete="name"
@@ -37,8 +37,8 @@
         </div>
         <fieldset id="avatars" hidden><legend>Choose an avatar</legend></fieldset>
         <p id="auth-error" role="alert"></p>
-        <button id="submit-auth">Log in</button>
-        <button id="google" type="button">Continue with Google</button>
+        <button id="submit-auth" disabled>Log in</button>
+        <button id="google" type="button" disabled>Continue with Google</button>
         <a id="switch" href="#/signup">Create account</a>
       </form>
     </section>

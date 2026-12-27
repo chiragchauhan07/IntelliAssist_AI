@@ -50,6 +50,9 @@ def test_account_navigation_and_avatars():
     client = TestClient(app)
     page = client.get("/").text
     assert 'class="signed-out"' in page
+    assert '<form id="auth">' in page
+    assert 'aria-label="Loading" hidden' in page
+    assert 'id="submit-auth" disabled' in page
     assert 'name="password" type="password"' in page
     assert 'id="eye" type="button" aria-label="Show password"' in page
     for route in ("signup", "chat", "documents", "settings"):
