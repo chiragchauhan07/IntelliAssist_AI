@@ -6,7 +6,7 @@ from uuid import UUID
 from psycopg import Connection
 
 from app.llm.gemini import PRIMARY_MODEL, GeminiError, GeminiModel, run_model
-from app.llm.intent import Intent, classify_intent
+from app.llm.intent import classify_intent
 from app.llm.overview import answer_overview
 from app.llm.sources import public_sources
 from app.progress import step
@@ -22,8 +22,6 @@ class AnswerEvent:
     event: str
     text: str = ""
     sources: tuple[dict[str, object], ...] = ()
-    model: str | None = None
-    intent: str | None = None
     conversation_id: UUID | None = None
 
 
@@ -96,30 +94,22 @@ class AnswerService:
             intent = classify_intent(question)
             info["intent"] = intent
         if intent == "overview":
-            models = []
+            calls = 0
 
             def build(name: str) -> GeminiModel:
-                models.append(name)
+                nonlocal calls
+                calls += 1
                 return self.build_model(name)
 
             with step("overview", "Summarize documents") as info:
                 answer, sources = answer_overview(self.connection, user_id, build)
                 info["documents"] = len(sources)
-                info["calls"] = len(models)
+                info["calls"] = calls
             yield AnswerEvent("token", answer)
-            yield AnswerEvent(
-                "final",
-                answer,
-                sources,
-                model=models[-1] if models else None,
-                intent=intent,
-            )
+            yield AnswerEvent("final", answer, sources)
             return
         if intent == "small_talk":
-            yield from self._fixed_reply(
-                intent,
-                "Hi! Ask me about your documents.",
-            )
+            yield from self._fixed_reply("Hi! Ask me about your documents.")
             return
         model_name = PRIMARY_MODEL
         search_query = question
@@ -156,16 +146,13 @@ class AnswerService:
         else:
             results = retrieve(self.connection, user_id, search_query, self.embedder)
         if not results:
-            yield from self._fixed_reply(
-                intent,
-                "I couldn't find that in your documents.",
-            )
+            yield from self._fixed_reply("I couldn't find that in your documents.")
             return
 
         prompt = self._answer_prompt(question, search_query, results, names, whole)
         parts: list[str] = []
         try:
-            for model_name, text in run_model(
+            for _, text in run_model(
                 self.build_model,
                 lambda model: _preview(parts, model.stream(prompt)),
                 start=model_name,
@@ -198,21 +185,12 @@ class AnswerService:
             if answer.startswith(NOT_FOUND):
                 answer = NOT_FOUND
             info["sources"] = len(sources)
-        yield AnswerEvent(
-            "final",
-            answer,
-            sources,
-            model_name,
-            intent,
-        )
+        yield AnswerEvent("final", answer, sources)
 
-    def _fixed_reply(
-        self,
-        intent: Intent,
-        text: str,
-    ) -> Iterator[AnswerEvent]:
+    @staticmethod
+    def _fixed_reply(text: str) -> Iterator[AnswerEvent]:
         yield AnswerEvent("token", text)
-        yield AnswerEvent("final", text, model=None, intent=intent)
+        yield AnswerEvent("final", text)
 
     @staticmethod
     def _rewrite_prompt(history: list[tuple[str, str]], question: str) -> str:

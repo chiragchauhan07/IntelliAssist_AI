@@ -24,15 +24,6 @@ class Passage:
     text: str
 
 
-@dataclass(frozen=True)
-class RetrievalResult(Passage):
-    semantic_score: float
-    tfidf_score: float
-    semantic_rank: int
-    tfidf_rank: int
-    fused_rank: int
-
-
 def target_document(names: dict[int, str], question: str) -> int | None:
     if len(names) == 1:
         return next(iter(names))
@@ -77,9 +68,7 @@ def retrieve(
     user_id: str,
     query: str,
     embedder: Embedder,
-    semantic_threshold: float = SEMANTIC_THRESHOLD,
-    tfidf_threshold: float = TFIDF_THRESHOLD,
-) -> list[RetrievalResult]:
+) -> list[Passage]:
     rows = connection.execute(
         """SELECT c.embedding,c.document_id,c.page_number,c.start_offset,
                   c.end_offset,substring(p.page_text from c.start_offset + 1
@@ -124,24 +113,14 @@ def retrieve(
     with step(
         "relevance",
         "Check relevance",
-        semantic_threshold=semantic_threshold,
-        keyword_threshold=tfidf_threshold,
+        semantic_threshold=SEMANTIC_THRESHOLD,
+        keyword_threshold=TFIDF_THRESHOLD,
     ) as info:
         info["passed"] = bool(
-            float(semantic.max()) >= semantic_threshold
-            or float(keywords.max()) >= tfidf_threshold
+            float(semantic.max()) >= SEMANTIC_THRESHOLD
+            or float(keywords.max()) >= TFIDF_THRESHOLD
         )
         if not info["passed"]:
             return []
 
-    return [
-        RetrievalResult(
-            *rows[i][1:],
-            semantic_score=float(semantic[i]),
-            tfidf_score=float(keywords[i]),
-            semantic_rank=int(semantic_ranks[i]),
-            tfidf_rank=int(keyword_ranks[i]),
-            fused_rank=rank,
-        )
-        for rank, i in enumerate(top, 1)
-    ]
+    return [Passage(*rows[i][1:]) for i in top]

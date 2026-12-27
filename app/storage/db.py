@@ -1,15 +1,7 @@
 from uuid import UUID
 
-from psycopg import Connection, connect
+from psycopg import Connection
 from psycopg.types.json import Jsonb
-
-from app.config import settings
-
-
-def open_db() -> Connection:
-    return connect(
-        settings.database_url, autocommit=True, sslmode="require", connect_timeout=10
-    )
 
 
 def list_conversations(connection: Connection, user_id: str) -> list[dict]:

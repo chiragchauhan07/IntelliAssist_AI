@@ -53,24 +53,16 @@ Keep it private and backed up. Changing it makes saved keys unreadable.
 Users can add a [Gemini key](https://aistudio.google.com/apikey) in Settings.
 The server checks access to the primary model and encrypts the key with
 AES-GCM bound to the signed-in user ID. It decrypts the key when building
-that user's Gemini client. Removing the key restores shared access. Personal
+that user's Gemini client. The browser can check whether a key is saved
+but cannot retrieve it. Removing the key restores shared access. Personal
 usage counts against the user's Google project and may incur charges.
-
-For development without Docker, use Python 3.12 in a virtual environment
-and install Tesseract with English data on your PATH. Run
-`python -m pip install -r requirements-dev.txt`, then
-`python -m uvicorn app.main:app --port 8793`. Run `python -m pytest`,
-`ruff check .` and `node --test tests/passage.test.mjs` to check changes.
-Database tests create and remove a temporary schema.
 
 ## Evaluation
 
-Run `python -m eval.run_eval` from the root with PostgreSQL's `bin` directory
-on PATH and port 55438 free. The runner creates a temporary local database,
-uses Gemini quota and resumes from saved answers in `data/eval/after/`.
-Move that folder aside to start a fresh run.
+The test set and evaluation scripts are not included in this release.
+These results come from a separate run on four fictional documents.
 
-Four fictional documents produced 52 passages. For 22 answerable questions,
+The documents produced 52 passages. For 22 answerable questions,
 a hit means at least one expected quote appeared in the first one or four
 results. MRR averages the reciprocal rank of the first match.
 
