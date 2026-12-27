@@ -38,6 +38,7 @@ CHAT_LIMIT = 20
 CHAT_WINDOW = 60
 _chat_requests: dict[str, deque[float]] = defaultdict(deque)
 _chat_lock = Lock()
+_upload_lock = Lock()
 
 
 class ChatRequest(BaseModel):
@@ -111,7 +112,7 @@ def upload_documents(
     if len(files) > MAX_DOCUMENTS:
         raise HTTPException(413, "Upload at most 5 files at a time.")
 
-    def process(emit: Callable) -> None:
+    def _process(emit: Callable) -> None:
         outcomes = []
         entries = (
             entry
@@ -167,6 +168,10 @@ def upload_documents(
                 ),
             )
         emit("final", dict(documents=outcomes))
+
+    def process(emit: Callable) -> None:
+        with _upload_lock:
+            _process(emit)
 
     return stream_events(process)
 

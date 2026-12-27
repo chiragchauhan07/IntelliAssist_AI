@@ -9,7 +9,12 @@ from app.llm.insights import (
     summarize,
 )
 from app.llm.intent import classify_intent
-from app.llm.service import NOT_FOUND, AnswerService, _clean_citations
+from app.llm.service import (
+    NOT_FOUND,
+    AnswerService,
+    _clean_citations,
+    _renumber_citations,
+)
 from app.retrieval.search import retrieve
 from app.storage.db import list_conversations, recent_messages, save_exchange
 
@@ -260,6 +265,19 @@ def test_citation_cleaner_handles_grouped_partial_stream() -> None:
     assert first == "Evidence "
     assert second == "[S1][S2]"
     assert pending == ""
+
+
+def test_citations_are_numbered_by_appearance_order() -> None:
+    sources = (
+        {"label": "[S3]", "document_id": 3},
+        {"label": "[S1]", "document_id": 1},
+    )
+
+    text, normalized = _renumber_citations("First [S3], then [S1].", sources)
+
+    assert text == "First [S1], then [S2]."
+    assert [source["document_id"] for source in normalized] == [3, 1]
+    assert [source["label"] for source in normalized] == ["[S1]", "[S2]"]
 
 
 def test_retrieval_returns_only_four_after_fusion(connection) -> None:

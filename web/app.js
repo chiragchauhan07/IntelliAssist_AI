@@ -1,4 +1,4 @@
-import { locationLabel, splitPassage } from "./passage.js";
+import { locationLabel, normalizeCitations, splitPassage } from "./passage.js";
 import { api, avatar, picker, profile, updateProfile } from "./auth.js";
 import { createLiveOrb, dots } from "./orbs.js";
 
@@ -547,6 +547,7 @@ function appendInline(parent, text, sources) {
 }
 
 function renderFormattedText(container, text, sources = []) {
+  ({ text, sources } = normalizeCitations(text, sources));
   container.replaceChildren();
   const blocks = text
     .replace(/(\[S\d+\])(?:[ \t]*\1)+/g, "$1")

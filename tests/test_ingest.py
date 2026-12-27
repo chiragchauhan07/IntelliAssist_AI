@@ -15,6 +15,7 @@ from app.ingest.archive import expand
 from app.ingest.chunk import split_pages
 from app.ingest.extract import IngestionError, extract_pages
 from app.ingest.service import delete_document, ingest_document
+from app.retrieval.embedder import FastEmbedder
 from app.retrieval.search import retrieve
 
 OWNER = "00000000-0000-0000-0000-000000000001"
@@ -480,3 +481,18 @@ def test_unsafe_archives(monkeypatch):
     assert "5 files" in next(expand("many.zip", many))[1]
     monkeypatch.setattr("app.ingest.archive.MAX_UNPACKED", 1)
     assert "25 MB" in next(expand("big.zip", data))[1]
+
+
+def test_fastembedder_limits_onnx_threads_and_memory_arena(monkeypatch):
+    arguments = {}
+
+    class FakeTextEmbedding:
+        def __init__(self, **kwargs):
+            arguments.update(kwargs)
+
+    monkeypatch.setattr("app.retrieval.embedder.TextEmbedding", FakeTextEmbedding)
+
+    FastEmbedder()
+
+    assert arguments["threads"] == 1
+    assert arguments["enable_cpu_mem_arena"] is False

@@ -52,6 +52,28 @@ def _clean_citations(
     return clean, pending
 
 
+def _renumber_citations(
+    text: str, sources: tuple[dict[str, object], ...]
+) -> tuple[str, tuple[dict[str, object], ...]]:
+    source_by_label = {source["label"]: source for source in sources}
+    labels: list[str] = []
+
+    def replace(match: re.Match[str]) -> str:
+        label = match[0]
+        if label not in source_by_label:
+            return label
+        if label not in labels:
+            labels.append(label)
+        return f"[S{labels.index(label) + 1}]"
+
+    normalized = re.sub(r"\[S\d+\]", replace, text)
+    normalized_sources = tuple(
+        {**source_by_label[label], "label": f"[S{index + 1}]"}
+        for index, label in enumerate(labels)
+    )
+    return normalized, normalized_sources
+
+
 class AnswerService:
     def __init__(
         self,
@@ -201,6 +223,7 @@ class AnswerService:
                     self._cited_sources(answer, results),
                 )
             )
+            answer, sources = _renumber_citations(answer, sources)
             if answer.startswith(NOT_FOUND):
                 answer = NOT_FOUND
             info["sources"] = len(sources)

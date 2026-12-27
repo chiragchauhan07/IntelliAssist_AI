@@ -12,6 +12,7 @@ from app.progress import IngestionError, step
 MAX_PIXELS = 12_000_000
 MAX_READS = 20
 TIMEOUT = 10
+PDF_RENDER_SCALE = 2.0
 # PDFium cannot run concurrently even on different documents.
 _pdf_lock = Lock()
 
@@ -92,8 +93,10 @@ def pdf_pages(data: bytes) -> list[str]:
             if len(text.strip()) < 40 and (
                 not images or any(meaningful(*s) for s in sizes)
             ):
-                check_size(*(int(x * 2.5 + 1) for x in page.get_size()))
-                text = combine(text, ocr.read(page.render(scale=2.5).to_pil()))
+                check_size(*(int(x * PDF_RENDER_SCALE + 1) for x in page.get_size()))
+                text = combine(
+                    text, ocr.read(page.render(scale=PDF_RENDER_SCALE).to_pil())
+                )
             else:
                 for image, size in zip(images, sizes):
                     if meaningful(*size):

@@ -1,5 +1,7 @@
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 from uuid import uuid4
 
 import pytest
@@ -422,6 +424,43 @@ def test_concurrent_uploads_save_both_embeddings(api) -> None:
     assert len(rows) == 2 and rows[0][0] != rows[1][0]
     assert all(v for _, v in rows)
     connection.close()
+
+
+def test_concurrent_upload_jobs_are_serialized(api, monkeypatch) -> None:
+    import app.api as routes
+
+    active = 0
+    peak = 0
+    guard = Lock()
+    original = routes.ingest_document
+
+    def tracked(*args, **kwargs):
+        nonlocal active, peak
+        with guard:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.05)
+        try:
+            return original(*args, **kwargs)
+        finally:
+            with guard:
+                active -= 1
+
+    monkeypatch.setattr(routes, "ingest_document", tracked)
+
+    def upload(filename: str):
+        with TestClient(app) as client:
+            return client.post(
+                "/api/documents",
+                headers={"X-Test-User": OWNER},
+                files={"files": (filename, b"Orchid text.", "text/plain")},
+            ).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses = list(pool.map(upload, ["serial-a.txt", "serial-b.txt"]))
+
+    assert statuses == [200, 200]
+    assert peak == 1
 
 
 def test_saved_sources_keep_page_slide_and_sheet_numbers(connection) -> None:
