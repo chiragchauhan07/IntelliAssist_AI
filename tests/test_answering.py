@@ -15,7 +15,7 @@ from app.llm.service import (
     _clean_citations,
     _preview,
 )
-from app.retrieval.search import retrieve, target_document
+from app.retrieval.search import Passage, retrieve, target_document
 from app.storage.db import list_conversations, recent_messages, save_exchange
 
 OWNER = "00000000-0000-0000-0000-000000000001"
@@ -290,6 +290,24 @@ def test_filename_target():
     assert target_document(names, "a general question") is None
     assert target_document({1: "a.txt"}, "third line?") == 1
     assert target_document({1: "a.txt", 2: "a.md"}, "a") is None
+
+
+@pytest.mark.parametrize(
+    "question,numbered",
+    [
+        ("What is the fee?", False),
+        ("Where does the bus line start?", False),
+        ("What is the 3rd line?", True),
+        ("Read line 3", True),
+    ],
+)
+def test_line_numbers_only_for_line_requests(question, numbered):
+    passage = Passage(1, 1, 0, 9, "One\n\nTail")
+    prompt = AnswerService._answer_prompt(
+        question, question, [passage], {1: "a.txt"}, True
+    )
+    assert "blank lines" not in prompt.lower()
+    assert ("Line 3: Tail" in prompt) == numbered
 
 
 def test_rewritten_target_sends_all_chunks_once_in_order(connection):

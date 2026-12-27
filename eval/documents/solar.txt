@@ -1,0 +1,72 @@
+Sunridge Civic Centre
+Rooftop solar project record and operating notes
+
+Purpose of the project
+
+The civic centre houses a public reading room, a sports hall, a small theatre and the offices of the local parks service. Before the roof project the four departments bought electricity through a single supply account. A rise in summer use prompted the council to investigate how much of the daytime load could be supplied on site.
+
+The original survey covered the main roof, the canopy over the bicycle stands and the flat roof of the west annex. Trees shade the canopy for much of the afternoon. The annex is due for repairs and could not be made available during the building contract. Only the main roof went forward to the construction stage. The canopy and annex remain on the list for a later review.
+
+From sketch to installation
+
+The first layout showed 180 panels in three equal groups. The survey team had set aside a large area around a ventilation duct that was due to be removed. Once the duct came out, the design team redrew the access paths and found room for another row on each side. The early sketch is still in the public display case so visitors can see how the plan changed.
+
+The installation consists of 240 rooftop solar panels. Half the array faces the courtyard and the other half faces the playing field. Each side is divided into smaller groups so that a fault affecting one group can be traced without losing the readings from the rest of the roof. The service path runs along the ridge between the two halves.
+
+The delivery record lists 246 modules. Six were retained as spare stock in the council depot and have never been connected to the roof. The depot issues a replacement only against an equipment return note. A replacement takes the position of the removed unit in the register, which keeps historical records linked to a roof position.
+
+Construction accounts
+
+The council set an initial budget of ₹60 lakh for the roof works. This figure included a reserve for repairs to the parapet and temporary relocation of the sports equipment. The building team found the parapet in good condition. The sports hall remained open with a smaller playing area, so the relocation allowance was also left unused.
+
+The total installation expenditure was ₹54 lakh. This figure includes the mounting frames, wiring, labour, testing and the display in the entrance hall. It excludes future service visits. A separate ₹4 lakh grant paid for classroom materials and guided tours across three council buildings. The grant belongs to the education programme and is absent from the construction account.
+
+The centre paid the contractor in three stages. The first payment covered deliveries accepted at the depot. The second followed completion of the roof work. The final payment was released after the public display and the billing register had both passed their checks. Receipts are filed by payment date rather than delivery date.
+
+Reading the equipment labels
+
+The completed system has a rated capacity of 108 kilowatts. This is the sum of the direct current ratings on the modules under standard test conditions. A bright day in the middle of summer does not guarantee that the display will reach the rated value. Module temperature, short periods of shade and the angle of the sun all affect the power measured at a given moment.
+
+Two inverters are rated at 50 kilowatts each on the alternating current side. A proposal for a third inverter was costed but never approved. The 12 kilowatt unit beside the caretaker's workshop belongs to a separate lighting demonstration. Its display has a similar faceplate and is easy to mistake for part of the main system.
+
+A figure followed by kW describes power at an instant. A figure followed by kWh describes energy accumulated over a period. The weekly report uses the latter unit. When a class visits, the guide asks pupils to compare the noon reading on two days and then look at the totals. A high reading at noon can occur on a day with a low total.
+
+Flow of electricity
+
+The equipment supplies the building circuits first. Pumps, ventilation fans and the kitchen account for much of the weekday demand. During a sports meeting the hall lights may be switched on before noon. On quiet Sundays the same roof output can leave a much larger balance after the building has taken what it needs.
+
+Surplus power is exported to the municipal grid through a net-metering arrangement. The monthly statement shows separate totals for energy delivered to the centre and energy sent out. The accounts team checks both columns against the register before accepting a credit. The centre has no battery bank for storing the afternoon balance for evening use.
+
+At night the building draws from the normal supply. A separate emergency lighting circuit serves the exits during interruptions. Its small standby batteries are maintained by the building team and do not appear in the generation report. The theatre manager keeps a log of evening events to help explain changes in overnight consumption.
+
+Project register
+
+The register links each field code to a physical location. NEM428 identifies the production counter in the plant room. Its reading covers electricity from both inverters before any power is used by the centre. The number is printed in black on a white plate below the counter window.
+
+NEM482 identifies the bidirectional meter at the east gate. This is the instrument used for the monthly settlement. The display alternates between two page numbers. Record both values on the same visit and use the time printed on the display. Staff can compare the time with the wall clock in the gatehouse if a reading appears out of sequence.
+
+NEM483 identifies the check meter in the west annex. It measures the annex load alone. The similar case and serial plate have caused a few errors on tour worksheets. Each worksheet now has a space for the building location next to the code. The original sheet stays with the teacher and a copy goes to the education office.
+
+Service calendar
+
+The caretaker reviews the display at 9 am on working days. A technician checks the communications link every fortnight. These checks are made from the service desk. If the display has missed more than two consecutive updates, the desk records the last visible time and asks the monitoring team to investigate.
+
+Maintenance staff clean the photovoltaic modules every six weeks. The contractor records the start and finish times and any parts of the roof that could not be reached. A visit may move to another day if the weather prevents access. The calendar is revised after a postponed visit so that the next team sees the actual service date.
+
+The glass over the lobby display is wiped every morning before the doors open. Filters in the plant room are changed every three months. Once a year the council arranges a physical inspection of the roof fixings. The annual inspection takes about four hours and is scheduled during a break in the sports programme.
+
+Checking the investment
+
+The first full year of bills is the reference period for the finance report. The accounts team compares purchased electricity with the earlier pattern of use and adjusts for extra evening events. Savings on purchased power and credits for exports are recorded separately. The annual service charge is then deducted from their combined value.
+
+The projected payback period is six years. The estimate assumes that the centre maintains roughly the same daytime opening hours. It is a forecast made at handover. The council will publish actual cumulative savings at the end of each financial year so that residents can compare the forecast with the money recovered to date.
+
+The maintenance agreement runs for four years. The display is covered by a two-year warranty, while the mounting frames have a ten-year warranty. None of these periods determines when the original spending has been recovered. A service renewal will be considered in the autumn before the agreement ends.
+
+Public visits and access
+
+The visitor gallery opens at 10 am on the first Saturday of each month. A tour lasts 45 minutes and has a limit of twelve visitors. A second group can start at 11 am if a volunteer guide is available. Visitors stay in the gallery and use a camera feed to see the roof. The route includes the plant room window and the east courtyard.
+
+School groups can book a two-hour workshop for ₹250 per group. There is no charge for the ordinary gallery tour. A set of four portable meters can be borrowed for the workshop against a refundable deposit of ₹500. The equipment is returned to the education desk before the group leaves.
+
+The centre publishes a monthly sheet with daily generation, building demand and exported energy. A blank cell indicates a missing reading. A zero indicates that the instrument reported no flow. Corrected entries carry a date in the margin so that a class comparing two copies can tell which values have changed.

@@ -1,0 +1,28 @@
+{"id":1,"type":"direct","question":"How many books can an undergraduate borrow at once?","document":"library.txt","expected":["Undergraduate students may borrow a maximum of four books at a time."]}
+{"id":2,"type":"direct","question":"What is the fine for an overdue book?","document":"library.txt","expected":["Overdue books incur a fine of ₹5 per day per book."]}
+{"id":3,"type":"direct","question":"How many solar panels were installed at Sunridge?","document":"solar.txt","expected":["The installation consists of 240 rooftop solar panels."]}
+{"id":4,"type":"direct","question":"What is the total capacity of the solar installation?","document":"solar.txt","expected":["The completed system has a rated capacity of 108 kilowatts."]}
+{"id":5,"type":"direct","question":"When does the Riverside cultural festival begin?","document":"festival.txt","expected":["The festival opens on 14 February 2027 at 10 am."]}
+{"id":6,"type":"direct","question":"How many food stalls are available at the festival?","document":"festival.txt","expected":["The food court accommodates 32 independently operated stalls."]}
+{"id":7,"type":"direct","question":"How many bicycles are in the programme's fleet?","document":"cycling.txt","expected":["The programme operates a fleet of 180 bicycles."]}
+{"id":8,"type":"direct","question":"How much does a monthly cycling membership cost?","document":"cycling.txt","expected":["A monthly membership costs ₹250."]}
+{"id":9,"type":"paraphrase","question":"Can I keep a borrowed textbook for another fortnight without visiting the campus?","document":"library.txt","expected":["Students can renew eligible books online once for an additional 14 days."]}
+{"id":10,"type":"paraphrase","question":"Where can I study without people talking around me?","document":"library.txt","expected":["The second floor is designated as a silent reading zone."]}
+{"id":11,"type":"paraphrase","question":"What happens to electricity that the building doesn't consume?","document":"solar.txt","expected":["Surplus power is exported to the municipal grid through a net-metering arrangement."]}
+{"id":12,"type":"paraphrase","question":"How frequently is dirt removed from the rooftop equipment?","document":"solar.txt","expected":["Maintenance staff clean the photovoltaic modules every six weeks."]}
+{"id":13,"type":"paraphrase","question":"Do I need to buy a ticket for my five-year-old?","document":"festival.txt","expected":["Children under six years of age receive complimentary admission."]}
+{"id":14,"type":"paraphrase","question":"What should I do if I lose something during the celebration?","document":"festival.txt","expected":["Visitors can report missing belongings at the information counter beside the main entrance."]}
+{"id":15,"type":"paraphrase","question":"Am I allowed to leave my rented bicycle somewhere other than where I collected it?","document":"cycling.txt","expected":["Riders may return bicycles to any operational docking station."]}
+{"id":16,"type":"two_passages","question":"How long can a student keep a book if they use their one permitted renewal?","document":"library.txt","expected":["The standard borrowing period is 21 days.","Students can renew eligible books online once for an additional 14 days."]}
+{"id":17,"type":"two_passages","question":"How much did the solar project cost, and how long is it expected to take to recover that investment?","document":"solar.txt","expected":["The total installation expenditure was ₹54 lakh.","The projected payback period is six years."]}
+{"id":18,"type":"two_passages","question":"When does the festival open, and what time does the final concert finish?","document":"festival.txt","expected":["The festival opens on 14 February 2027 at 10 am.","The closing concert ends at 9:30 pm on 16 February 2027."]}
+{"id":19,"type":"two_passages","question":"What is the monthly bicycle membership fee, and how much extra will I pay if I exceed the included ride duration?","document":"cycling.txt","expected":["A monthly membership costs ₹250.","Each ride includes 30 minutes, followed by a charge of ₹2 per additional minute."]}
+{"id":20,"type":"unanswerable","question":"What is the name of Greenfield College's chief librarian?","document":null,"expected":[]}
+{"id":21,"type":"unanswerable","question":"Which company manufactured the Sunridge solar panels?","document":null,"expected":[]}
+{"id":22,"type":"unanswerable","question":"Who is the main celebrity performing at the Riverside festival?","document":null,"expected":[]}
+{"id":23,"type":"unanswerable","question":"How many moons does Neptune have?","document":null,"expected":[]}
+{"id":24,"type":"unanswerable","question":"Who invented the mechanical calculator?","document":null,"expected":[]}
+{"id":25,"type":"unanswerable","question":"What is the boiling point of liquid nitrogen?","document":null,"expected":[]}
+{"id":26,"type":"exact","question":"How many people can use room KAV27 at once?","document":"library.txt","expected":["Room KAV27 seats up to eight people."]}
+{"id":27,"type":"exact","question":"What does the code NEM482 identify in the project register?","document":"solar.txt","expected":["NEM482 identifies the bidirectional meter at the east gate."]}
+{"id":28,"type":"exact","question":"What colour tag marks a bicycle under rule RFX19?","document":"cycling.txt","expected":["Under rule RFX19, a bicycle awaiting a brake inspection carries an orange tag."]}

@@ -298,6 +298,18 @@ def test_retrieval_preserves_unicode_offsets(connection):
         assert r.text == text[r.start_offset : r.end_offset]
 
 
+def test_no_keyword_matches_preserve_semantic_order(connection) -> None:
+    embedder = FakeEmbedder()
+    ingest_document(connection, "plants.txt", b"Orchid care", OWNER, embedder)
+    ocean = ingest_document(connection, "sea.txt", b"Ocean waves", OWNER, embedder)
+
+    results = retrieve(connection, OWNER, "tide", embedder)
+
+    assert all(r.tfidf_score == 0 for r in results)
+    assert results[0].document_id == ocean
+    assert [r.semantic_rank for r in results] == [1, 2]
+
+
 def test_tfidf_ignores_common_english_words(connection) -> None:
     connection, embedder, *_ = make_retrieval_data(connection)
 

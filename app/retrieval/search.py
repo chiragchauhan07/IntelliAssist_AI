@@ -119,7 +119,7 @@ def retrieve(
     ):
         semantic_ranks = _ranks(semantic)
         keyword_ranks = _ranks(keywords)
-        fusion = 1 / (60 + semantic_ranks) + 1 / (60 + keyword_ranks)
+        fusion = 1 / (60 + semantic_ranks) + (keywords > 0) / (60 + keyword_ranks)
         top = (-fusion).argsort(kind="stable")[:MAX_RETRIEVAL_RESULTS]
     with step(
         "relevance",
