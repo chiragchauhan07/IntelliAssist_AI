@@ -319,6 +319,9 @@ footer form:has(input:focus-visible) {
   font-size: 14px;
   padding: 7px 10px;
 }
+.loading {
+  color: var(--muted);
+}
 article {
   display: flex;
   align-items: flex-start;

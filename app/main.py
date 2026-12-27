@@ -1,18 +1,34 @@
 import mimetypes
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from psycopg_pool import ConnectionPool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import router
+from app.api import get_embedder, router
 from app.auth import authenticate
 from app.config import settings
 from app.ingest.extract import IngestionError
 
-app = FastAPI(title="IntelliAssist AI")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    with ConnectionPool(
+        settings.database_url,
+        min_size=2,
+        max_size=4,
+        kwargs=dict(autocommit=True, sslmode="require", connect_timeout=10),
+    ) as pool:
+        app.state.pool = pool
+        get_embedder()
+        yield
+
+
+app = FastAPI(title="IntelliAssist AI", lifespan=lifespan)
 app.include_router(router, dependencies=[Depends(authenticate)])
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 mimetypes.add_type("image/webp", ".webp")

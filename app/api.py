@@ -29,7 +29,6 @@ from app.retrieval.embedder import FastEmbedder
 from app.storage.db import (
     conversation_exists,
     list_conversations,
-    open_db,
 )
 
 router = APIRouter(prefix="/api")
@@ -55,12 +54,17 @@ def get_embedder() -> FastEmbedder:
     return FastEmbedder()
 
 
+@lru_cache
+def model_client(name: str) -> GeminiModel:
+    return GeminiModel(name, settings.gemini_api_key)
+
+
 def get_model_builder() -> Callable[[str], GeminiModel]:
-    return lambda name: GeminiModel(name, settings.gemini_api_key)
+    return model_client
 
 
-def get_db() -> Iterator[Connection]:
-    with open_db() as connection:
+def get_db(request: Request) -> Iterator[Connection]:
+    with request.app.state.pool.connection() as connection:
         yield connection
 
 

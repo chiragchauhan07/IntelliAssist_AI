@@ -288,6 +288,16 @@ def test_relevance_gate_returns_nothing_only_when_both_scores_fail(connection) -
     assert no_match == []
 
 
+def test_retrieval_preserves_unicode_offsets(connection):
+    text = "\U0001f680 " + "Garden soil. " * 80 + "Orchid watering \U0001f331"
+    model = FakeEmbedder()
+    ingest_document(connection, "garden.txt", text.encode(), OWNER, model)
+    results = retrieve(connection, OWNER, "orchid", model)
+    assert any(r.start_offset > 0 and "Orchid" in r.text for r in results)
+    for r in results:
+        assert r.text == text[r.start_offset : r.end_offset]
+
+
 def test_tfidf_ignores_common_english_words(connection) -> None:
     connection, embedder, *_ = make_retrieval_data(connection)
 

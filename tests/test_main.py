@@ -3,6 +3,20 @@ from fastapi.testclient import TestClient
 from app.main import app
 
 
+def test_startup_preloads_embeddings_and_reuses_gemini(monkeypatch):
+    from app.api import get_model_builder, model_client
+
+    loads = []
+    monkeypatch.setattr("app.main.get_embedder", lambda: loads.append("loaded"))
+    monkeypatch.setattr("app.api.GeminiModel", lambda name, key: object())
+    with TestClient(app):
+        assert loads == ["loaded"]
+        build = get_model_builder()
+        assert build("first") is get_model_builder()("first")
+        assert build("first") is not build("second")
+    model_client.cache_clear()
+
+
 def test_health_returns_ok() -> None:
     response = TestClient(app).get("/api/health")
 

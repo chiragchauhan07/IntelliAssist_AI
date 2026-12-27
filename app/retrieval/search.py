@@ -37,7 +37,8 @@ def retrieve(
 ) -> list[RetrievalResult]:
     rows = connection.execute(
         """SELECT c.embedding,c.document_id,c.page_number,c.start_offset,
-                  c.end_offset,p.page_text
+                  c.end_offset,substring(p.page_text from c.start_offset + 1
+                                         for c.end_offset - c.start_offset)
            FROM chunks c JOIN pages p USING (user_id,document_id,page_number)
            WHERE c.user_id=%s ORDER BY c.document_id,c.page_number,c.start_offset""",
         (user_id,),
@@ -46,7 +47,7 @@ def retrieve(
         return []
 
     chunk_ids = range(len(rows))
-    texts = [row[5][row[3] : row[4]] for row in rows]
+    texts = [row[5] for row in rows]
     with step(
         "keyword", "Keyword search", library="scikit-learn TF-IDF", chunks=len(rows)
     ) as info:

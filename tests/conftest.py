@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from pathlib import Path
 from uuid import uuid4
 
@@ -5,6 +6,12 @@ import pytest
 from psycopg import sql
 
 from app.storage.db import open_db
+
+
+@pytest.fixture(autouse=True)
+def offline_startup(monkeypatch):
+    monkeypatch.setattr("app.main.ConnectionPool", lambda *a, **kw: nullcontext())
+    monkeypatch.setattr("app.main.get_embedder", lambda: None)
 
 
 @pytest.fixture(scope="session")

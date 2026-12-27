@@ -154,8 +154,8 @@ function listChats() {
 
 async function openChat(id) {
   closeEvidence(false);
-  if (pending.has(current)) current.nodes = [...messages.children];
-  const view = (id && [...pending].find((chat) => chat.id === id)) || { id };
+  if (!current.loading) current.nodes = [...messages.children];
+  const view = chats.find((chat) => chat.id === id) || { id };
   current = view;
   messages.replaceChildren(...(view.nodes || []));
   question.value = status.textContent = "";
@@ -163,9 +163,12 @@ async function openChat(id) {
   listChats();
   render();
   if (!view.loading) return bottom();
+  const loading = element("p", "loading", "Loading chat…");
+  messages.append(loading);
   try {
     const data = await requestJson("/api/conversations/" + id + "/messages");
-    if (view !== current) return;
+    if (!loading.isConnected) return;
+    loading.remove();
     for (const m of data.messages) {
       if (m.role === "user") user(m.content);
       else answer(() => ({ text: m.content, sources: m.sources }), true);
@@ -174,7 +177,8 @@ async function openChat(id) {
     render();
     bottom();
   } catch (e) {
-    if (view !== current) return;
+    if (!loading.isConnected) return;
+    loading.remove();
     if (e.status === 404) {
       chats = chats.filter((chat) => chat.id !== id);
       history.replaceState(null, "", "#/chat");
@@ -407,6 +411,9 @@ async function act(file, action) {
     try {
       await requestJson(url, { method: "DELETE" });
       files = files.filter((f) => f !== file);
+      for (const chat of chats) {
+        if (chat !== current && !pending.has(chat)) delete chat.nodes;
+      }
       for (const source of messages.querySelectorAll("[data-source]")) {
         if (source.dataset.source === String(file.id)) source.textContent += " (removed)";
       }
@@ -623,6 +630,7 @@ async function answer(work, history = false) {
   article.append(head);
   messages.append(article);
   const trace = chain(article, "Processing steps");
+  trace.box.open = false;
   trace.box.hidden = true;
   article.append(content);
   let stop;
@@ -632,6 +640,19 @@ async function answer(work, history = false) {
     label.textContent = stop ? name[0].toUpperCase() + name.slice(1) : "";
     if (!stop) canvas.dataset.rest = name;
     else delete canvas.dataset.rest;
+  }
+  let buffer = "", frame;
+  function following() {
+    const main = $("main");
+    return current === view && !messages.hidden &&
+      main.scrollHeight - main.scrollTop - main.clientHeight < 80;
+  }
+  function flush() {
+    frame = null;
+    const follow = following();
+    content.append(document.createTextNode(buffer));
+    buffer = "";
+    if (follow) bottom();
   }
   function receive(event, data) {
     if (event === "step") {
@@ -650,8 +671,10 @@ async function answer(work, history = false) {
           }[data.step] || "thinking",
         );
       }
-    } else if (event === "token") content.append(document.createTextNode(data.text));
-    if (article.isConnected && !messages.hidden) bottom();
+    } else if (event === "token") {
+      buffer += data.text;
+      frame ??= requestAnimationFrame(flush);
+    }
   }
   if (!history) {
     pending.add(view);
@@ -663,8 +686,8 @@ async function answer(work, history = false) {
   try {
     const result = work(content, receive);
     const { text, sources } = history ? result : await result;
+    const follow = !history && following();
     renderFormattedText(content, text, sources);
-    trace.box.open = false;
     stop?.();
     head.replaceChildren(element("div", "face"));
     const copy = element("button", "copy");
@@ -679,18 +702,19 @@ async function answer(work, history = false) {
       }
     };
     article.append(copy);
+    if (follow) bottom();
   } catch (e) {
     state("error");
     content.classList.add("error");
     content.textContent = failure(e);
   } finally {
+    cancelAnimationFrame(frame);
     if (!history) {
       pending.delete(view);
       listChats();
       render();
       if (view === current && !messages.hidden) {
-        bottom();
-        question.focus();
+        question.focus({ preventScroll: true });
       }
     }
   }
@@ -723,11 +747,8 @@ $("footer form").onsubmit = (e) => {
     const body = JSON.stringify({ question: text, conversation_id: view.id });
     const result = await stream("/api/chat", body, receive);
     view.id = result.conversation_id;
-    const saved = chats.find((chat) => chat.id === view.id) || {
-      id: view.id,
-      title: [...text].slice(0, 80).join(""),
-    };
-    chats = [saved, ...chats.filter((chat) => chat !== saved)];
+    view.title ??= [...text].slice(0, 80).join("");
+    chats = [view, ...chats.filter((chat) => chat !== view)];
     if (current === view && location.hash === "#/chat")
       history.replaceState(null, "", chatPath(view.id));
     return result;
