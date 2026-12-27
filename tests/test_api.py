@@ -648,6 +648,7 @@ def test_conversation_ownership_and_activity(api):
     chats = client.get("/api/conversations").json()["conversations"]
     assert [c["id"] for c in chats] == [first, second]
     assert chats[0]["title"] == question[:80]
+    assert chats[0]["question"] == question.strip()
     assert len(latest_messages(client)) == 4
     assert client.delete(url).status_code == 204
     assert client.get(url + "/messages").status_code == 404

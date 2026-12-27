@@ -131,12 +131,14 @@ function listChats() {
   const list = $("#chat-list");
   const active = new Set([...pending].map((chat) => chat.id));
   list.replaceChildren();
-  for (const { id, title } of chats) {
+  for (const chat of chats) {
+    const { id, source_id } = chat;
+    const title = files.find((file) => file.id === source_id)?.filename ?? chat.title;
     const row = element("div"),
       link = element("a", "", title),
       remove = element("button");
     link.href = chatPath(id);
-    link.title = title;
+    link.title = chat.question || chat.title;
     if (id === current.id) link.setAttribute("aria-current", "page");
     remove.setAttribute("aria-label", "Delete " + title);
     remove.append(icon("M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"));
@@ -431,6 +433,7 @@ async function act(file, action) {
         location.hash = "/chat";
       }
       listFiles();
+      listChats();
       render();
     } catch (e) {
       status.textContent = failure(e);
@@ -696,6 +699,8 @@ async function answer(work, prompt) {
     if (prompt) {
       view.id = response.conversation_id;
       view.title ??= [...prompt].slice(0, 80).join("");
+      view.question ??= prompt;
+      view.source_id ??= response.sources[0]?.document_id;
       chats = [view, ...chats.filter((chat) => chat !== view)];
       if (current === view && location.hash === "#/chat")
         history.replaceState(null, "", chatPath(view.id));

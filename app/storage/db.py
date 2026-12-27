@@ -14,10 +14,17 @@ def open_db() -> Connection:
 
 def list_conversations(connection: Connection, user_id: str) -> list[dict]:
     return [
-        dict(id=str(i), title=t, updated_at=u)
-        for i, t, u in connection.execute(
-            "SELECT id,title,updated_at FROM conversations WHERE user_id=%s "
-            "ORDER BY updated_at DESC",
+        dict(id=str(i), title=t, updated_at=u, question=q, source_id=doc)
+        for i, t, u, q, doc in connection.execute(
+            """SELECT c.id,c.title,c.updated_at,
+                      (SELECT content FROM messages
+                       WHERE user_id=c.user_id AND conversation_id=c.id AND role='user'
+                       ORDER BY id LIMIT 1),
+                      (SELECT sources->0->'document_id' FROM messages
+                       WHERE user_id=c.user_id AND conversation_id=c.id
+                         AND role='assistant' AND sources <> '[]'
+                       ORDER BY id LIMIT 1)
+               FROM conversations c WHERE c.user_id=%s ORDER BY c.updated_at DESC""",
             (user_id,),
         ).fetchall()
     ]

@@ -267,6 +267,18 @@ def test_server_keeps_original_passage_labels():
     assert _clean_citations("First [S3], then [S1].", 3) == "First [S3], then [S1]."
 
 
+def test_chat_uses_first_sourced_answer_when_document_is_absent(connection):
+    cid = save_exchange(connection, OWNER, None, "Hi", "Hello")
+    assert list_conversations(connection, OWNER)[0]["source_id"] is None
+    for doc in (42, 83):
+        save_exchange(
+            connection, OWNER, cid, "Question", "Answer", ({"document_id": doc},)
+        )
+    chat = list_conversations(connection, OWNER)[0]
+    assert chat["question"] == "Hi" and chat["source_id"] == 42
+    assert list_conversations(connection, OTHER) == []
+
+
 def test_filename_target():
     names = {1: "codex-frontend_prompt.md", 2: "other.txt"}
     assert target_document(names, "Tell me about the Codex FRONTEND document") == 1
